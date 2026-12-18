@@ -1,1 +1,14 @@
-data
+# Python
+.venv/
+__pycache__/
+*.pyc
+.env
+data/
+logs/
+
+# Node / 扩展构建产物
+node_modules/
+dist/
+.output/
+.wxt/
+stats.html

@@ -1,0 +1,14 @@
+{
+  "name": "@ai-kb-assistant/shared",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "generate:protocol": "openapi-typescript http://127.0.0.1:8000/openapi.json -o src/protocol.ts"
+  },
+  "devDependencies": {
+    "openapi-typescript": "^7.8.0"
+  }
+}

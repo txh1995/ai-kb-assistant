@@ -1,0 +1,15 @@
+{
+  "name": "ai-kb-assistant",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently -n server,ext -c blue,green \"pnpm dev:server\" \"pnpm dev:extension\"",
+    "dev:server": "uv run --directory packages/server uvicorn ai_kb_assistant.api.app:app --host 127.0.0.1 --port 8000 --reload",
+    "dev:extension": "pnpm --filter @ai-kb-assistant/extension dev",
+    "build": "pnpm --filter @ai-kb-assistant/extension build",
+    "protocol": "pnpm --filter @ai-kb-assistant/shared generate:protocol"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  },
+  "packageManager": "pnpm@10.12.1"
+}
