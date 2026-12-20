@@ -11,9 +11,11 @@
     "postinstall": "wxt prepare"
   },
   "dependencies": {
-    "@ai-kb-assistant/shared": "workspace:*"
+    "@ai-kb-assistant/shared": "workspace:*",
+    "vue": "^3.5.13"
   },
   "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.2",
     "typescript": "^5.8.0",
     "wxt": "^0.20.0"
   }

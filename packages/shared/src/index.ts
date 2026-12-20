@@ -1,7 +1,93 @@
-// 协议类型统一出口。
-// server 启动后执行 `pnpm protocol`，从 FastAPI 的 /openapi.json 生成 src/protocol.ts，
-// 然后取消下面的注释，extension 一律从这里导入请求/响应类型，不手写：
-//
-// export type { paths, components, operations } from './protocol';
+/**
+ * 共享类型出口。
+ *
+ * 协议类型（paths / components / operations）由后端启动后执行
+ * `pnpm protocol` 从 /openapi.json 生成到 ./protocol.ts，extension 一律引用，
+ * 禁止在扩展里手写接口协议类型。
+ *
+ * 下面定义的是 UI 领域模型与消息协议类型，与传输层解耦，供前后端页面共用。
+ */
 
-export {};
+export type { paths, components, operations } from './protocol';
+
+/** 模型接入方式：本地 Ollama 与官方 DeepSeek API 双模式。 */
+export type ProviderType = 'local' | 'official';
+
+export interface ProviderConfig {
+  id: string;
+  type: ProviderType;
+  name: string;
+  baseUrl: string;
+  model: string;
+  /** 仅展示掩码，密钥由后端加密存储，前端永远拿不到明文。 */
+  apiKeyMasked?: string;
+}
+
+export type MessageRole = 'user' | 'assistant' | 'system';
+export type MessageStatus = 'streaming' | 'done' | 'stopped' | 'error';
+
+export interface Message {
+  id: string;
+  sessionId: string;
+  role: MessageRole;
+  content: string;
+  reasoning?: string;
+  status: MessageStatus;
+  createdAt: string;
+}
+
+export interface Session {
+  id: string;
+  title: string;
+  model: string;
+  provider?: ProviderType;
+  summary?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** SSE 流式事件，与文档约定一致（delta / reasoning / error / done）。 */
+export type StreamEvent =
+  | { type: 'delta'; text: string }
+  | { type: 'reasoning'; text: string }
+  | { type: 'error'; code: string; message: string }
+  | { type: 'done'; usage?: { promptTokens?: number; completionTokens?: number } };
+
+export interface ApiError {
+  code: string;
+  message: string;
+  detail?: string;
+}
+
+export interface BillingSummary {
+  balance: number;
+  monthTokens: number;
+  todayTokens: number;
+  todayAmount: number;
+  monthAmount: number;
+  /** 本地模式无计费数据。 */
+  available: boolean;
+}
+
+export interface GeneralSettings {
+  providers: ProviderConfig[];
+  wordSelectionAssistant: boolean;
+}
+
+export interface ModelSettings {
+  model: string;
+  reasoningLevel: string;
+}
+
+export interface ShortcutBinding {
+  action: 'capture_ocr' | 'capture_translate' | 'control_browser';
+  binding: string;
+}
+
+export interface Settings {
+  general: GeneralSettings;
+  model: ModelSettings;
+  shortcuts: ShortcutBinding[];
+  apiToken: string;
+  theme: 'light' | 'dark';
+}

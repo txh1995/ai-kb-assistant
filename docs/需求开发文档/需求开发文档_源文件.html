@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="docx-page-size" content="A4">
-<title>DeepSeek-Chat 浏览器侧边栏 AI 助手插件 需求开发文档</title>
+<title>DeepSeek Assistant 浏览器侧边栏 AI 助手插件 需求开发文档</title>
 <style>
 :root {
   /* Typography */
@@ -152,11 +152,11 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
 <!-- ===== 封面 ===== -->
 <section role="cover">
   <p class="cover-top">DEVELOPMENT REQUIREMENTS DOCUMENT · DRD</p>
-  <p class="cover-title">DeepSeek-Chat<br>浏览器侧边栏 AI 助手插件</p>
+  <p class="cover-title">DeepSeek Assistant<br>浏览器侧边栏 AI 助手插件</p>
   <p class="cover-subtitle">需求开发文档</p>
   <table class="abstract-card" style="width: 12cm;">
     <tbody><tr><td>
-      <p><span class="kv-key">文档版本：</span>v1.2（含接口/数据/工程规格）</p>
+      <p><span class="kv-key">文档版本：</span>v1.2.0（含接口/数据/工程规格）</p>
       <p><span class="kv-key">编制日期：</span>2026-12-17</p>
       <p><span class="kv-key">文档定位：</span>面向研发的可执行需求基线</p>
       <p><span class="kv-key">适用范围：</span>前端研发、算法接入、测试</p>
@@ -205,7 +205,7 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
       <ol>
         <li><a href="#sec-5-1">（一）整体架构</a></li>
         <li><a href="#sec-5-2">（二）关键技术选型</a></li>
-        <li><a href="#sec-5-3">（三）本地接入约束</a></li>
+        <li><a href="#sec-5-3">（三）接入与安全约束</a></li>
       </ol>
     </li>
     <li><a href="#sec-6">六、接口设计</a>
@@ -249,16 +249,16 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
   <h1 id="sec-1">一、项目概述</h1>
 
   <h2 id="sec-1-1">（一）项目定位</h2>
-  <p>本产品是一款以浏览器扩展形式交付的侧边栏 AI 助手（头部展示并可切换当前模型，如 deepseek-chat）。它常驻浏览器侧边栏，以对话为统一入口，将"当前网页"作为天然上下文，帮助用户快速理解页面、提取信息并代劳部分浏览器操作。</p>
+  <p>本产品是一款以浏览器扩展形式交付的侧边栏 AI 助手（头部展示并可切换当前模型，支持本地模型与官方 API 双接入）。它常驻浏览器侧边栏，以对话为统一入口，将"当前网页"作为天然上下文，帮助用户快速理解页面、提取信息并代劳部分浏览器操作。模型接入支持本地模型（Ollama）与官方 DeepSeek API 两种形式，用户可在设置页按需配置并切换。</p>
   <p>核心能力包括：网页内容理解与总结、截图提取文字、截图翻译文字、浏览器任务自主执行（Agent）、深度思考与智能搜索两种增强模式。</p>
 
   <h2 id="sec-1-2">（二）文档范围</h2>
-  <p>本文档面向研发，覆盖功能规格、界面与交互规格、非功能需求、技术方案、接口设计、数据模型、工程结构与验收标准，可作为前后端开发的执行基线。头部、左菜单、对话区与输入区的功能点依据产品方提供的权威描述，为确定需求；技术方案以已确认的本地化架构（WXT+Vue3 / FastAPI+SQLite+Ollama）为准；涉及产品策略、数据权限与排期的内容无法从现有材料判断，统一标注为【待确认】，评审后冻结。</p>
+  <p>本文档面向研发，覆盖功能规格、界面与交互规格、非功能需求、技术方案、接口设计、数据模型、工程结构与验收标准，可作为前后端开发的执行基线。头部、左菜单、对话区与输入区的功能点依据产品方提供的权威描述，为确定需求；技术方案以已确认的本地化架构（WXT+Vue3 / FastAPI+SQLite，模型接入支持本地 Ollama 与官方 DeepSeek API 双模式）为准；涉及产品策略、数据权限与排期的内容无法从现有材料判断，统一标注为【待确认】，评审后冻结。</p>
 
   <h1 id="sec-2">二、功能需求</h1>
 
   <h2 id="sec-2-1">（一）功能清单与优先级</h2>
-  <p>优先级约定：P0 为首个可用版本必须具备；P1 为重要增强；P2 为后续迭代。具体排期以评审结论为准。</p>
+  <p>优先级约定：P0 为首个可用版本必须具备；P1 为重要增强；P2 为后续迭代。模型接入配置（本地/官方）为 FR-01 的前置基础能力，与 P0 同期交付；主题、模型切换等增强项仍为 P2。具体排期以评审结论为准。</p>
   <table>
     <thead><tr><th>编号</th><th>功能</th><th>优先级</th><th>主要依据</th></tr></thead>
     <tbody>
@@ -280,7 +280,7 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
     <thead><tr><th>项目</th><th>需求说明</th></tr></thead>
     <tbody>
       <tr><td class="kv-key">输入</td><td>自然语言问题；可叠加 @ 提及以指定上下文范围（界面输入区右侧可见 @ 控件）。</td></tr>
-      <tr><td class="kv-key">处理</td><td>意图识别 → 判断是否附加页面上下文 → 组装提示词 → 调用 DeepSeek。</td></tr>
+      <tr><td class="kv-key">处理</td><td>意图识别 → 判断是否附加页面上下文 → 组装提示词 → 调用模型接入（本地 Ollama 或官方 DeepSeek API）。</td></tr>
       <tr><td class="kv-key">输出</td><td>AI 消息气泡，支持 Markdown 渲染；生成过程中展示流式/加载状态。</td></tr>
       <tr><td class="kv-key">验收要点</td><td>首条欢迎语正确展示能力说明；多轮问答上下文连贯；@ 提及可插入引用目标。</td></tr>
       <tr><td class="kv-key">优先级</td><td>P0</td></tr>
@@ -352,7 +352,7 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
       <tr><td class="kv-key">新增会话任务</td><td>点击左菜单"新增会话任务"创建空白会话，重置上下文；旧会话自动保存。</td></tr>
       <tr><td class="kv-key">会话历史记录</td><td>点击左菜单"会话历史记录"打开历史会话页，展示按时间分组的会话列表，支持搜索与恢复，详见 3.（四）。</td></tr>
       <tr><td class="kv-key">状态指示</td><td>顶部标签绿色圆点表示在线/连接正常；异常时切换为对应状态色。</td></tr>
-      <tr><td class="kv-key">持久化</td><td>会话与消息本地或云端保存，刷新/重启后可恢复。【待确认：存储位置与登录体系】</td></tr>
+      <tr><td class="kv-key">持久化</td><td>会话与消息本地持久化于 SQLite（data/ 目录），刷新/重启后可恢复；本期不含登录与云端同步。</td></tr>
       <tr><td class="kv-key">优先级</td><td>P0</td></tr>
     </tbody>
   </table>
@@ -366,7 +366,7 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
       <tr><td class="kv-key">会话历史记录</td><td>查看并恢复历史会话</td><td>详见 FR-07</td></tr>
       <tr><td class="kv-key">截图提取文字</td><td>OCR 提取截图中的文字</td><td>详见 FR-03</td></tr>
       <tr><td class="kv-key">截图翻译文字</td><td>OCR 识别后翻译为目标语言</td><td>详见 FR-10</td></tr>
-      <tr><td class="kv-key">插件控制浏览器模式</td><td>开启/切换浏览器自动操控</td><td>详见 FR-04</td></tr>
+      <tr><td class="kv-key">插件控制浏览器模式</td><td>开启/切换插件控制浏览器模式</td><td>详见 FR-04</td></tr>
       <tr><td class="kv-key">文件上传到当前会话框</td><td>选择文件加入当前会话作为上下文</td><td>【待确认：支持格式与大小上限】</td></tr>
     </tbody>
   </table>
@@ -375,7 +375,7 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
   <table>
     <thead><tr><th>项目</th><th>需求说明</th></tr></thead>
     <tbody>
-      <tr><td class="kv-key">模型展示/切换</td><td>头部展示当前模型（如 deepseek-chat），提供切换入口；切换后新会话按所选模型生成。【待确认：可切换模型清单】</td></tr>
+      <tr><td class="kv-key">模型展示/切换</td><td>头部展示当前模型（本地模型或官方 deepseek-chat 等），提供切换入口；切换后新会话按所选模型生成。接入方式（本地/官方）在设置页配置。【待确认：可切换模型清单】</td></tr>
       <tr><td class="kv-key">白天/黑夜模式</td><td>在浅色与深色主题间切换，偏好持久化；默认主题【待确认】。</td></tr>
       <tr><td class="kv-key">设置</td><td>头部设置入口打开"扩展配置页"，左侧含通用设置/模型设置/账单/快捷键/关于五个分区，右侧展示所选分区配置内容，详见 3.（五）。</td></tr>
       <tr><td class="kv-key">优先级</td><td>P2</td></tr>
@@ -404,7 +404,7 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
       <tr><td class="kv-key">头部</td><td>最上方</td><td>展示/切换模型、白天/黑夜模式、设置</td></tr>
       <tr><td class="kv-key">左菜单</td><td>左侧竖排</td><td>新增会话任务、会话历史记录、截图提取文字、截图翻译文字、插件控制浏览器模式、文件上传到当前会话框</td></tr>
       <tr><td class="kv-key">对话区（上）</td><td>右侧上部</td><td>AI 与用户对话内容；AI 回复支持复制与展开/折叠思考内容</td></tr>
-      <tr><td class="kv-key">输入区（下）</td><td>右侧下部</td><td>用户输入框、深度思考按钮、智能搜索按钮、发送/关闭当前内容按钮</td></tr>
+      <tr><td class="kv-key">输入区（下）</td><td>右侧下部</td><td>用户输入框（右侧 @ 提及控件）、深度思考按钮、智能搜索按钮、发送/停止生成按钮</td></tr>
     </tbody>
   </table>
 
@@ -413,20 +413,22 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
     <thead><tr><th>元素</th><th>界面位置</th><th>类型 / 行为</th></tr></thead>
     <tbody>
       <tr><td class="kv-key">模型展示/切换</td><td>头部</td><td>展示当前模型（如 deepseek-chat），提供切换入口</td></tr>
+      <tr><td class="kv-key">接入状态指示</td><td>头部</td><td>圆点指示接入状态：绿色表示本地服务/官方 API 连接正常，异常时切换状态色</td></tr>
       <tr><td class="kv-key">白天/黑夜模式</td><td>头部</td><td>按钮；在浅色/深色主题间切换</td></tr>
       <tr><td class="kv-key">设置</td><td>头部</td><td>按钮；打开设置页</td></tr>
       <tr><td class="kv-key">新增会话任务</td><td>左菜单</td><td>按钮；创建新的会话任务</td></tr>
       <tr><td class="kv-key">会话历史记录</td><td>左菜单</td><td>按钮；查看并恢复历史会话</td></tr>
       <tr><td class="kv-key">截图提取文字</td><td>左菜单</td><td>按钮；对截图执行 OCR 提取文字</td></tr>
       <tr><td class="kv-key">截图翻译文字</td><td>左菜单</td><td>按钮；对截图文字识别并翻译</td></tr>
-      <tr><td class="kv-key">插件控制浏览器模式</td><td>左菜单</td><td>按钮；开启/切换浏览器自动操控模式</td></tr>
+      <tr><td class="kv-key">插件控制浏览器模式</td><td>左菜单</td><td>按钮；开启/切换插件控制浏览器模式</td></tr>
       <tr><td class="kv-key">文件上传到当前会话框</td><td>左菜单</td><td>按钮；选择文件加入当前会话作为上下文</td></tr>
       <tr><td class="kv-key">AI 与用户对话内容</td><td>右侧上部</td><td>消息气泡流；AI 与用户消息交替排列，可滚动</td></tr>
       <tr><td class="kv-key">AI 回复操作</td><td>右侧上部</td><td>复制按钮 + 思考内容展开/折叠控件</td></tr>
       <tr><td class="kv-key">用户输入框</td><td>右侧下部</td><td>多行文本输入，占位"向 DeepSeek 提问…"</td></tr>
+      <tr><td class="kv-key">@ 提及控件</td><td>输入区右侧</td><td>控件；点击后插入引用目标，用于指定上下文范围（对应 FR-01）</td></tr>
       <tr><td class="kv-key">深度思考按钮</td><td>右侧下部</td><td>开关按钮；切换深度思考模式</td></tr>
       <tr><td class="kv-key">智能搜索按钮</td><td>右侧下部</td><td>开关按钮；切换智能搜索模式</td></tr>
-      <tr><td class="kv-key">发送/关闭当前内容按钮</td><td>右侧下部</td><td>按钮；发送输入，或关闭当前内容/会话</td></tr>
+      <tr><td>发送/停止生成按钮</td><td>右侧下部</td><td>按钮；发送输入；生成中点击则中止当前生成并保留已输入内容</td></tr>
     </tbody>
   </table>
 
@@ -499,7 +501,7 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
       <tr><td class="kv-key">本月使用金额</td><td>下排右</td><td>数据卡，示例"¥ 45.80"</td></tr>
     </tbody>
   </table>
-  <p>说明：四项统计指标为确定项，示例数值仅示意。【待确认：消耗数值的单位（Token/次数）、数据来源与刷新时机、是否支持充值/明细跳转】</p>
+  <p>说明：四项统计指标为确定项，示例数值仅示意。官方 API 模式数据来自 DeepSeek 账户按 Token 计量，本地模式无计费。【待确认：刷新时机、是否支持充值/明细跳转】</p>
 
   <h3>4. 快捷键</h3>
   <table>
@@ -507,7 +509,7 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
     <tbody>
       <tr><td class="kv-key">区域截图提取文字</td><td>右侧主体·列表项</td><td>快捷键项，当前绑定"Shift + S"，对应 FR-03</td></tr>
       <tr><td class="kv-key">区域截图翻译</td><td>右侧主体·列表项</td><td>快捷键项，当前绑定"Shift + T"，对应 FR-10</td></tr>
-      <tr><td class="kv-key">模型控制浏览器</td><td>右侧主体·列表项</td><td>快捷键项，当前绑定"Shift + B"，对应 FR-04</td></tr>
+      <tr><td class="kv-key">插件控制浏览器模式</td><td>右侧主体·列表项</td><td>快捷键项，当前绑定"Shift + B"，对应 FR-04</td></tr>
       <tr><td class="kv-key">提示文案</td><td>列表下方</td><td>"点击快捷键可自定义修改，按 Esc 取消录入。"</td></tr>
     </tbody>
   </table>
@@ -531,7 +533,7 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
     <thead><tr><th>类别</th><th>需求说明</th></tr></thead>
     <tbody>
       <tr><td class="kv-key">性能</td><td>侧边栏打开与首屏渲染流畅、交互无明显卡顿；对话采用流式返回降低等待感知；页面正文抽取与截图 OCR 在后台处理，避免阻塞主线程。【待确认：首屏时长、响应 P95、OCR 耗时等量化门槛】</td></tr>
-      <tr><td class="kv-key">安全与隐私</td><td>仅申请实现功能所必需的浏览器权限并在首次使用时说明用途；代劳操作涉及提交、支付、删除时须二次确认且全程可中止；明确告知哪些页面数据会发送给模型服务，用户可关闭页面上下文；API 密钥不明文暴露于页面与日志；遵循目标市场隐私法规与商店审核要求。【待确认：适用法规与地区】</td></tr>
+      <tr><td class="kv-key">安全与隐私</td><td>仅申请实现功能所必需的浏览器权限并在首次使用时说明用途；代劳操作涉及提交、支付、删除时须二次确认且全程可中止；明确告知哪些页面数据会发送给模型服务（本地模式数据不出本机，官方模式经后端代理转发），用户可关闭页面上下文；API 密钥不明文暴露于页面与日志；遵循目标市场隐私法规与商店审核要求。【待确认：适用法规与地区】</td></tr>
       <tr><td class="kv-key">兼容性</td><td>支持主流 Chromium 内核浏览器（Chrome、Edge 等）【待确认：具体浏览器与最低版本】；适配常见网页结构，对 SPA、iframe、动态渲染页面有降级处理策略；浅色/深色主题下均可正常阅读与操作。</td></tr>
       <tr><td class="kv-key">可用性</td><td>关键操作（提问、复制、思考内容展开/折叠、模式切换）一步可达；文案清晰，错误可理解、可恢复；支持键盘基本操作（如回车发送、换行快捷键）【待确认：快捷键方案】。</td></tr>
     </tbody>
@@ -540,15 +542,20 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
   <h1 id="sec-5">五、技术方案</h1>
 
   <h2 id="sec-5-1">（一）整体架构</h2>
-  <p>采用"浏览器扩展前端 + 本地后端代理 + 本地模型/数据库"三层结构，全部在本机运行。扩展前端负责侧边栏 UI 与交互；内容脚本负责读取页面正文、截取区域与执行受控的浏览器动作；本地后端（FastAPI）提供 REST/SSE 接口，调用本地模型服务（Ollama，OpenAI 兼容接口）并读写本地 SQLite。数据不出本机，无需云端 API Key。如下为清单文件的最小结构示意。</p>
+  <p>采用"浏览器扩展前端 + 本地后端代理 + 模型服务/数据库"三层结构，全部在本机运行。扩展前端负责侧边栏 UI 与交互；内容脚本负责读取页面正文、截取区域与执行受控的浏览器动作；本地后端（FastAPI）提供 REST/SSE 接口，按配置调用本地 Ollama（OpenAI 兼容接口）或官方 DeepSeek API，并读写本地 SQLite。选择本地模型时数据不出本机、无需云端 API Key；选择官方 API 时由本地后端代理转发请求，密钥仅本地加密存储。如下为清单文件的最小结构示意。</p>
 <pre data-lang="json"><code>{
   "manifest_version": 3,
-  "name": "deepseek-chat",
-  "version": "1.0.0",
-  "description": "侧边栏 AI 助手：网页总结、截图取字/翻译与浏览器操控",
-  "permissions": ["sidePanel", "activeTab", "scripting", "storage"],
+  "name": "deepseek-assistant",
+  "version": "1.2.0",
+  "description": "侧边栏 AI 助手：网页总结、截图取字/翻译、浏览器操控（支持本地模型与官方 API 双模式）",
+  "permissions": ["sidePanel", "activeTab", "scripting", "storage", "commands", "tabs"],
   "host_permissions": ["http://127.0.0.1:8000/*"],
-  "action": { "default_title": "打开 deepseek-chat" }
+  "commands": {
+    "capture_ocr": { "suggested_key": { "default": "Shift+S" }, "description": "区域截图提取文字" },
+    "capture_translate": { "suggested_key": { "default": "Shift+T" }, "description": "区域截图翻译" },
+    "control_browser": { "suggested_key": { "default": "Shift+B" }, "description": "插件控制浏览器模式" }
+  },
+  "action": { "default_title": "打开 DeepSeek Assistant" }
 }</code></pre>
 
   <h2 id="sec-5-2">（二）关键技术选型</h2>
@@ -558,22 +565,22 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
       <tr><td class="kv-key">扩展框架</td><td>WXT（Manifest V3）</td><td>基于 Vite，自带 MV3 service worker 与热重载</td></tr>
       <tr><td class="kv-key">UI 框架</td><td>Vue 3 + 组合式 API</td><td>侧边栏窄列、页面与交互状态较多，组件化管理；样式复用现有 CSS 变量</td></tr>
       <tr><td class="kv-key">后端</td><td>Python 3.12 + FastAPI</td><td>AI 生态完善，原生 async 支持 SSE 流式输出</td></tr>
-      <tr><td class="kv-key">对话模型</td><td>本地 Ollama（OpenAI 兼容接口）</td><td>本地部署；模型版本与深度推理档位【待确认】</td></tr>
+      <tr><td class="kv-key">对话模型</td><td>本地 Ollama + 官方 DeepSeek API（双模式，OpenAI 兼容接口）</td><td>本地部署或云端 API；可选模型与深度推理档位【待确认】</td></tr>
       <tr><td class="kv-key">数据库</td><td>SQLite（SQLModel）</td><td>嵌入式、单文件、零服务进程，本地部署首选</td></tr>
       <tr><td class="kv-key">页面抽取</td><td>内容脚本 + 正文提取算法</td><td>去除导航/广告噪声，保留结构化区块</td></tr>
-      <tr><td class="kv-key">OCR</td><td>本地 OCR 引擎优先</td><td>保持数据不出本机；具体引擎【待确认】</td></tr>
+      <tr><td class="kv-key">OCR</td><td>本地 OCR 引擎（RapidOCR，基于 ONNXRuntime）</td><td>保持数据不出本机；中英文印刷体识别稳定</td></tr>
       <tr><td class="kv-key">浏览器操控</td><td>受控动作执行器 + 用户确认机制</td><td>敏感动作白名单与回滚策略需专项设计</td></tr>
       <tr><td class="kv-key">搜索</td><td>检索 API + 结果融合</td><td>来源标注与时效性问题优先</td></tr>
     </tbody>
   </table>
 
-  <h2 id="sec-5-3">（三）本地接入约束</h2>
+  <h2 id="sec-5-3">（三）接入与安全约束</h2>
   <table>
     <thead><tr><th>约束</th><th>说明</th></tr></thead>
     <tbody>
-      <tr><td class="kv-key">权限声明</td><td>manifest 的 host_permissions 精确声明 http://127.0.0.1:8000/*，不使用 &lt;all_urls&gt;；后端只绑 127.0.0.1，不绑 0.0.0.0。</td></tr>
+      <tr><td class="kv-key">权限声明</td><td>manifest 的 host_permissions 精确声明 <code>http://127.0.0.1:8000/*</code>，不使用 <code>&lt;all_urls&gt;</code>；后端只绑 127.0.0.1，不绑 0.0.0.0。官方 API 请求一律由后端代理，扩展不直连公网，避免暴露密钥。</td></tr>
       <tr><td class="kv-key">请求发起层</td><td>所有本地 API 请求由 background service worker 发起；内容脚本通过消息转发，避免在 HTTPS 页面直接请求 http:// 触发混合内容拦截。</td></tr>
-      <tr><td class="kv-key">鉴权</td><td>后端校验 X-API-Token 头，与扩展 options 页配置的令牌一致，防止本机其它网页误触；本地模型无需云端 API Key。</td></tr>
+      <tr><td class="kv-key">鉴权</td><td>后端校验 X-API-Token 头，与扩展 options 页配置的令牌一致，防止本机其它网页误触；本地模式无需云端 API Key，官方模式的密钥仅保存于本地后端。</td></tr>
       <tr><td class="kv-key">流式输出</td><td>对话/深度思考采用 SSE（后端 StreamingResponse + 前端 ReadableStream），保证逐字返回。</td></tr>
       <tr><td class="kv-key">生命周期</td><td>MV3 service worker 空闲会被回收；长连接场景以 alarms 心跳或按需重连处理，短请求不受影响。</td></tr>
       <tr><td class="kv-key">协议同步</td><td>shared 包从后端 /openapi.json 自动生成请求/响应类型，扩展统一引用，禁止手写接口类型。</td></tr>
@@ -612,13 +619,13 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
   <table>
     <thead><tr><th>方法</th><th>路径</th><th>说明</th><th>主要参数 / 返回</th></tr></thead>
     <tbody>
-      <tr><td class="kv-key">POST</td><td>/chat/completions</td><td>对话主接口（FR-01/05/06），SSE 流式返回</td><td>入参 session_id、content、context?、deep_thinking?、web_search?、model?；流式返回 delta 文本片段与 done 事件</td></tr>
-      <tr><td class="kv-key">POST</td><td>/chat/stop</td><td>中止当前生成（对应"关闭当前内容按钮"）</td><td>入参 session_id；返回已停止</td></tr>
+      <tr><td class="kv-key">POST</td><td>/chat/completions</td><td>对话主接口（FR-01/05/06），SSE 流式返回</td><td>入参 session_id、content、context?、deep_thinking?、web_search?、model?、provider?（local/official，默认取当前接入配置）；流式返回 delta 文本片段与 done 事件</td></tr>
+      <tr><td class="kv-key">POST</td><td>/chat/stop</td><td>中止当前生成（对应输入区"停止生成按钮"）</td><td>入参 session_id；返回已停止</td></tr>
       <tr><td class="kv-key">POST</td><td>/chat/summarize</td><td>当前网页内容总结（FR-02）</td><td>入参 session_id?、page_html/text；返回结构化模块清单</td></tr>
       <tr><td class="kv-key">GET</td><td>/chat/models</td><td>获取可用模型清单（头部模型切换）</td><td>返回模型 id、名称、是否推理模型</td></tr>
     </tbody>
   </table>
-  <p>流式事件约定：每个事件为一行 data: {...}，type 取 delta（正文片段）/ reasoning（思考内容片段）/ done（结束，带 usage）；前端按 type 分别渲染正文与可折叠思考区。深度思考与智能搜索能否同时开启见【待确认】。</p>
+  <p>流式事件约定：每个事件为一行 <code>data: {...}</code>，type 取 delta（正文片段）/ reasoning（思考内容片段）/ error（错误，带 code 与 message）/ done（结束，带 usage）；前端按 type 分别渲染正文与可折叠思考区。深度思考与智能搜索能否同时开启见【待确认】。</p>
 
   <h2 id="sec-6-4">（四）设置与配置接口</h2>
   <table>
@@ -627,12 +634,12 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
       <tr><td class="kv-key">GET</td><td>/settings</td><td>读取全部配置（扩展配置页各分区）</td><td>返回通用/模型/账单/快捷键等配置对象</td></tr>
       <tr><td class="kv-key">PUT</td><td>/settings</td><td>整体保存配置（保存设置按钮）</td><td>入参配置对象；返回保存结果</td></tr>
       <tr><td class="kv-key">POST</td><td>/settings/reset</td><td>恢复默认（恢复默认按钮）</td><td>入参 scope?；返回默认配置</td></tr>
-      <tr><td class="kv-key">GET</td><td>/settings/providers</td><td>API 接入列表（通用设置）</td><td>返回提供方、模型、地址；密钥字段一律脱敏返回</td></tr>
-      <tr><td class="kv-key">POST</td><td>/settings/providers</td><td>新增 API 接入（"+"按钮）</td><td>入参提供方、密钥、地址；返回脱敏后的接入项</td></tr>
-      <tr><td class="kv-key">GET</td><td>/billing/summary</td><td>账单概览（账单分区）</td><td>返回余额与当月/今日消耗及金额（指标单位见【待确认】）</td></tr>
+      <tr><td class="kv-key">GET</td><td>/settings/providers</td><td>模型接入列表（通用设置，本地/官方双模式）</td><td>返回接入类型（local/official）、提供方、模型、地址；密钥字段一律脱敏返回</td></tr>
+      <tr><td class="kv-key">POST</td><td>/settings/providers</td><td>新增模型接入（"+"按钮，本地或官方）</td><td>入参接入类型、提供方、密钥（官方模式必填，本地模式留空）、地址；返回脱敏后的接入项</td></tr>
+      <tr><td class="kv-key">GET</td><td>/billing/summary</td><td>账单概览（账单分区）</td><td>返回余额与当月/今日消耗及金额（仅官方 API 模式产生账单；本地模型模式无计费数据，指标单位见【待确认】）</td></tr>
     </tbody>
   </table>
-  <p>安全约束：任何接口都不得以明文返回已保存的 API Key；密钥仅落本地加密存储，前端只拿到掩码值。配置项与快捷键、关于等分区的字段随评审冻结后补入。</p>
+  <p>安全约束：任何接口都不得以明文返回已保存的 API Key；密钥仅落本地加密存储，前端只拿到掩码值。官方 API 的调用与计费均由本地后端代理完成，本地模式不产生任何外部请求。配置项与快捷键、关于等分区的字段随评审冻结后补入。</p>
 
   <h2 id="sec-6-5">（五）工具接口（OCR/翻译/搜索）</h2>
   <table>
@@ -662,7 +669,7 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
   <h1 id="sec-7">七、数据模型</h1>
 
   <h2 id="sec-7-1">（一）实体关系</h2>
-  <p>核心三张表：会话（Session）一对多消息（Message），配置（Setting）为独立键值/分区存储。会话承载上下文边界，消息按会话归属并按时间排序；文件、API 接入、快捷键等作为配置或独立附属表扩展。</p>
+  <p>核心三张表：会话（Session）一对多消息（Message），配置（Setting）为独立键值/分区存储。会话承载上下文边界，消息按会话归属并按时间排序；模型接入（api_providers）、文件（files）、快捷键（shortcuts）作为独立附属表扩展，见下表。</p>
 
   <h2 id="sec-7-2">（二）数据表定义</h2>
   <table>
@@ -671,7 +678,7 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
       <tr><td class="kv-key">sessions.id</td><td>TEXT (PK)</td><td>会话唯一标识（UUID）</td></tr>
       <tr><td class="kv-key">sessions.title</td><td>TEXT</td><td>会话标题，取首条提问或自动生成</td></tr>
       <tr><td class="kv-key">sessions.model</td><td>TEXT</td><td>当前会话使用的模型标识</td></tr>
-      <tr><td class="kv-key">sessions.summary</td><td>TEXT</td><td>摘要预览，用于历史列表</td></tr>
+      <tr><td class="kv-key">sessions.summary</td><td>TEXT</td><td>摘要预览，用于历史列表；由后端在首轮问答完成后基于回答要点自动生成并写入，后续追问不覆盖</td></tr>
       <tr><td class="kv-key">sessions.created_at / updated_at</td><td>TEXT</td><td>创建/更新时间（ISO 8601），updated_at 用于倒序与"今天/昨天/更早"分组</td></tr>
       <tr><td class="kv-key">messages.id</td><td>TEXT (PK)</td><td>消息唯一标识</td></tr>
       <tr><td class="kv-key">messages.session_id</td><td>TEXT (FK)</td><td>所属会话，关联 sessions.id，建索引</td></tr>
@@ -681,6 +688,11 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
       <tr><td class="kv-key">messages.status</td><td>TEXT</td><td>streaming / done / stopped / error，驱动状态反馈</td></tr>
       <tr><td class="kv-key">messages.created_at</td><td>TEXT</td><td>消息时间，会话内按此正序渲染</td></tr>
       <tr><td class="kv-key">settings.key / value</td><td>TEXT / TEXT(JSON)</td><td>配置分区键值；密钥类值加密存储，读取时脱敏</td></tr>
+      <tr><td class="kv-key">api_providers.type</td><td>TEXT</td><td>接入类型：local（本地 Ollama）/ official（官方 DeepSeek API）</td></tr>
+      <tr><td class="kv-key">api_providers.base_url</td><td>TEXT</td><td>模型服务地址：本地默认 http://127.0.0.1:11434/v1，官方为 https://api.deepseek.com</td></tr>
+      <tr><td class="kv-key">api_providers.api_key_enc</td><td>TEXT</td><td>加密后的 API Key；本地模式为空，读取时一律脱敏</td></tr>
+      <tr><td class="kv-key">files.session_id</td><td>TEXT (FK)</td><td>所属会话，关联 sessions.id；记录上传文件的解析摘要</td></tr>
+      <tr><td class="kv-key">shortcuts.action</td><td>TEXT</td><td>快捷键动作标识（capture_ocr / capture_translate / control_browser）</td></tr>
     </tbody>
   </table>
   <p>索引建议：messages(session_id, created_at) 加速历史加载；sessions(updated_at) 加速列表排序。软删除、分页与迁移方案【待确认】。</p>
@@ -713,7 +725,7 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
 │  ├─ deps.py           # X-API-Token 鉴权等依赖
 │  └─ routers/          # chat / sessions / settings / tools / billing
 ├─ db/                  # SQLModel 模型与会话工厂
-├─ core/                # llm(Ollama) / ocr / search 服务封装
+├─ core/                # llm(Ollama/官方 API) / ocr / search 服务封装
 ├─ schemas/             # Pydantic 请求响应模型
 └─ config.py            # .env 配置加载</code></pre>
 
@@ -722,7 +734,7 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
     <thead><tr><th>事项</th><th>说明</th></tr></thead>
     <tbody>
       <tr><td class="kv-key">环境</td><td>Python 3.12（uv 管理）、Node.js + pnpm 10；后端依赖见 pyproject.toml / uv.lock</td></tr>
-      <tr><td class="kv-key">配置</td><td>复制 .env.example 为 .env：本地令牌 API_TOKEN、数据库路径 DATABASE_URL；本地模型无需云端 API Key</td></tr>
+      <tr><td class="kv-key">配置</td><td>复制 <code>.env.example</code> 为 <code>.env</code>：本地令牌 API_TOKEN、数据库路径 DATABASE_URL；本地模式无需云端 API Key，官方 API 的密钥在设置页录入并加密存储</td></tr>
       <tr><td class="kv-key">启动</td><td>后端 uvicorn 仅监听 127.0.0.1:8000；扩展 pnpm dev 载入未打包插件</td></tr>
       <tr><td class="kv-key">协议生成</td><td>后端启动后执行 pnpm protocol，从 /openapi.json 生成 shared/src/protocol.ts</td></tr>
       <tr><td class="kv-key">打包</td><td>pnpm build 产出 MV3 扩展包；data/ 与 .env 均不入版本库</td></tr>
@@ -756,22 +768,19 @@ code { font-family: var(--ff-mono); font-size: var(--fs-small); }
       <tr><td class="kv-key">1</td><td>头部可切换的模型清单与默认模型</td></tr>
       <tr><td class="kv-key">2</td><td>插件控制浏览器模式可自动执行的动作白名单与授权机制</td></tr>
       <tr><td class="kv-key">3</td><td>深度思考与智能搜索能否同时开启及配额策略</td></tr>
-      <tr><td class="kv-key">4</td><td>会话与消息的存储位置（本地/云端）及是否需要登录</td></tr>
-      <tr><td class="kv-key">5</td><td>文件上传到当前会话框支持的文件格式与大小上限</td></tr>
-      <tr><td class="kv-key">6</td><td>截图翻译文字的目标语种、是否复用 DeepSeek 及术语准确度要求</td></tr>
-      <tr><td class="kv-key">7</td><td>"关闭当前内容按钮"的具体含义（关闭会话 / 清空输入 / 终止生成）</td></tr>
-      <tr><td class="kv-key">8</td><td>默认主题与键盘快捷键方案</td></tr>
-      <tr><td class="kv-key">9</td><td>OCR 与搜索服务选型</td></tr>
-      <tr><td class="kv-key">10</td><td>支持的浏览器范围与最低版本、适用隐私法规与地区</td></tr>
-      <tr><td class="kv-key">11</td><td>各项性能量化门槛（首屏、响应时延、OCR 耗时）</td></tr>
-      <tr><td class="kv-key">12</td><td>优先级排序与各功能的版本/排期划分</td></tr>
-      <tr><td class="kv-key">13</td><td>历史会话页"更早"分组粒度、二次筛选方式、单组条数与分页</td></tr>
-      <tr><td class="kv-key">14</td><td>历史会话加载到主对话区时的加载态、超长历史分页/懒加载、历史消息可否编辑删除</td></tr>
-      <tr><td class="kv-key">15</td><td>模型设置：可选模型与推理档位完整清单、"+"新增配置的可用范围</td></tr>
-      <tr><td class="kv-key">16</td><td>账单：消耗数值单位（Token/次数）、数据来源与刷新时机、是否支持充值/明细跳转</td></tr>
-      <tr><td class="kv-key">17</td><td>快捷键：冲突检测、可修改范围与是否支持重置</td></tr>
-      <tr><td class="kv-key">18</td><td>关于："检查更新"的更新机制与离线表现</td></tr>
-      <tr><td class="kv-key">19</td><td>通用设置：是否支持多组 API 接入及切换、API Key 加密存储与校验时机、"恢复默认"作用范围</td></tr>
+      <tr><td class="kv-key">4</td><td>文件上传到当前会话框支持的文件格式与大小上限</td></tr>
+      <tr><td class="kv-key">5</td><td>截图翻译文字的目标语种、是否复用当前接入模型及术语准确度要求</td></tr>
+      <tr><td class="kv-key">6</td><td>默认主题与键盘快捷键方案</td></tr>
+      <tr><td class="kv-key">7</td><td>支持的浏览器范围与最低版本、适用隐私法规与地区</td></tr>
+      <tr><td class="kv-key">8</td><td>各项性能量化门槛（首屏、响应时延、OCR 耗时）</td></tr>
+      <tr><td class="kv-key">9</td><td>优先级排序与各功能的版本/排期划分</td></tr>
+      <tr><td class="kv-key">10</td><td>历史会话页"更早"分组粒度、二次筛选方式、单组条数与分页</td></tr>
+      <tr><td class="kv-key">11</td><td>历史会话加载到主对话区时的加载态、超长历史分页/懒加载、历史消息可否编辑删除</td></tr>
+      <tr><td class="kv-key">12</td><td>模型设置：可选模型与推理档位完整清单、"+"新增配置的可用范围</td></tr>
+      <tr><td class="kv-key">13</td><td>账单：官方 API 消耗数值的刷新时机、是否支持充值/明细跳转（本地模式无计费，单位已定为 Token）</td></tr>
+      <tr><td class="kv-key">14</td><td>快捷键：冲突检测、可修改范围与是否支持重置</td></tr>
+      <tr><td class="kv-key">15</td><td>关于："检查更新"的更新机制与离线表现</td></tr>
+      <tr><td class="kv-key">16</td><td>通用设置：是否支持多组模型接入及切换、官方 API Key 校验时机、"恢复默认"作用范围（密钥加密存储已确定）</td></tr>
     </tbody>
   </table>
 

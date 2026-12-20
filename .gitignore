@@ -3,7 +3,8 @@
 __pycache__/
 *.pyc
 .env
-data/
+data/*
+!data/.gitkeep
 logs/
 
 # Node / 扩展构建产物

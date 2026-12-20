@@ -1,0 +1,125 @@
+/* 全局设计令牌：沿用需求文档源文件配色（浅底 + 绿色强调色），补充深色主题。 */
+:root {
+  --ff-body: "Microsoft YaHei", "微软雅黑", -apple-system, BlinkMacSystemFont, sans-serif;
+  --ff-mono: Consolas, "Courier New", monospace;
+
+  --color-primary: #2ba55d;
+  --color-primary-dark: #218a4c;
+  --color-primary-soft: #eaf7ef;
+  --color-text: #374151;
+  --color-muted: #8a97a6;
+  --color-border: #e6ebef;
+  --color-bg: #f7f9fa;
+  --color-surface: #ffffff;
+  --color-surface-alt: #f7faf8;
+  --color-code-bg: #f3f4f6;
+  --color-danger: #d93025;
+  --color-online: #16a34a;
+  --color-warn: #d97706;
+
+  --fs-h1: 18px;
+  --fs-h2: 15px;
+  --fs-h3: 14px;
+  --fs-body: 13px;
+  --fs-small: 11px;
+
+  --sp-xs: 4px;
+  --sp-sm: 8px;
+  --sp-md: 12px;
+  --sp-lg: 16px;
+  --sp-xl: 24px;
+
+  --radius: 8px;
+  --radius-sm: 5px;
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+
+  --sidebar-width: 420px;
+  --menu-width: 48px;
+}
+
+:root[data-theme="dark"] {
+  --color-primary: #34d399;
+  --color-primary-dark: #10b981;
+  --color-primary-soft: #12291f;
+  --color-text: #e5e7eb;
+  --color-muted: #9ca3af;
+  --color-border: #374151;
+  --color-bg: #111827;
+  --color-surface: #1f2937;
+  --color-surface-alt: #263244;
+  --color-code-bg: #0f172a;
+  --color-online: #22c55e;
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+body {
+  font-family: var(--ff-body);
+  font-size: var(--fs-body);
+  color: var(--color-text);
+  background: var(--color-surface);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+button { font-family: inherit; cursor: pointer; }
+input, textarea { font-family: inherit; }
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--color-border); border-radius: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* 通用工具类 */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 16px;
+  transition: background 0.15s, color 0.15s;
+}
+.icon-btn:hover { background: var(--color-surface-alt); color: var(--color-text); }
+.icon-btn.active { background: var(--color-primary-soft); color: var(--color-primary); }
+
+.primary-btn {
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--color-primary);
+  color: #fff;
+  padding: var(--sp-sm) var(--sp-lg);
+  font-size: var(--fs-body);
+  transition: background 0.15s;
+}
+.primary-btn:hover { background: var(--color-primary-dark); }
+.primary-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.ghost-btn {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  padding: var(--sp-sm) var(--sp-lg);
+  font-size: var(--fs-body);
+}
+.ghost-btn:hover { border-color: var(--color-primary); color: var(--color-primary); }
+
+.card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  padding: var(--sp-lg);
+}
+
+.muted { color: var(--color-muted); }

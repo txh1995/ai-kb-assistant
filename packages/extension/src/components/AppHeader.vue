@@ -1,0 +1,151 @@
+<script setup lang="ts">
+import { ref, onMounted } from 'vue';
+import AppIcon from './AppIcon.vue';
+import { api } from '../lib/api';
+import { getSettings, saveSettings } from '../lib/storage';
+import { applyTheme, nextTheme } from '../lib/theme';
+import type { ProviderType } from '@ai-kb-assistant/shared';
+
+const emit = defineEmits<{ (e: 'open-settings'): void }>();
+
+const theme = ref<'light' | 'dark'>('light');
+const currentModel = ref('deepseek-chat');
+const models = ref<{ id: string; name: string; reasoning: boolean }[]>([]);
+const provider = ref<ProviderType>('local');
+const online = ref(false);
+const copied = ref(false);
+
+onMounted(async () => {
+  const settings = await getSettings();
+  theme.value = settings.theme;
+  applyTheme(theme.value);
+  currentModel.value = settings.model.model;
+  provider.value = settings.general.providers[0]?.type ?? 'local';
+
+  try {
+    models.value = await api.models();
+    await api.health();
+    online.value = true;
+  } catch {
+    online.value = false;
+  }
+});
+
+async function toggleTheme() {
+  theme.value = nextTheme(theme.value);
+  applyTheme(theme.value);
+  const settings = await getSettings();
+  settings.theme = theme.value;
+  await saveSettings(settings);
+}
+
+async function onModelChange(event: Event) {
+  const model = (event.target as HTMLSelectElement).value;
+  currentModel.value = model;
+  const settings = await getSettings();
+  settings.model.model = model;
+  await saveSettings(settings);
+}
+
+async function copyModel() {
+  try {
+    await navigator.clipboard.writeText(currentModel.value);
+    copied.value = true;
+    setTimeout(() => (copied.value = false), 1200);
+  } catch {
+    copied.value = false;
+  }
+}
+</script>
+
+<template>
+  <header class="app-header">
+    <div class="model-chip" :title="`当前接入：${provider === 'local' ? '本地模型' : '官方 API'}`">
+      <span class="chip-icon"><AppIcon name="ai" :size="13" /></span>
+      <span class="status-dot" :class="{ online }" />
+      <select :value="currentModel" @change="onModelChange" aria-label="切换模型">
+        <option v-if="!models.length" :value="currentModel">{{ currentModel }}</option>
+        <option v-for="m in models" :key="m.id" :value="m.id">{{ m.name }}</option>
+      </select>
+      <span class="chip-copy" role="button" :title="copied ? '已复制' : '复制模型名'" @click="copyModel">
+        <AppIcon name="copy" :size="12" />
+      </span>
+    </div>
+    <div class="spacer" />
+    <button class="header-icon" :title="theme === 'light' ? '切换深色' : '切换浅色'" @click="toggleTheme">
+      <AppIcon :name="theme === 'light' ? 'moon' : 'sun'" :size="16" />
+    </button>
+    <button class="header-icon" title="设置" @click="emit('open-settings')">
+      <AppIcon name="settings" :size="16" />
+    </button>
+  </header>
+</template>
+
+<style scoped>
+.app-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 9px;
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+  flex-shrink: 0;
+}
+.model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  max-width: 180px;
+  padding: 3px 7px 3px 4px;
+  border-radius: 13px;
+  background: #f1f4f6;
+  color: var(--color-text);
+}
+.chip-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  background: var(--color-primary);
+  color: #fff;
+  flex-shrink: 0;
+}
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #c9d2da;
+  flex-shrink: 0;
+}
+.status-dot.online { background: var(--color-primary); }
+.model-chip select {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  outline: none;
+  max-width: 120px;
+  cursor: pointer;
+}
+.chip-copy {
+  display: grid;
+  place-items: center;
+  color: var(--color-muted);
+  cursor: pointer;
+}
+.spacer { flex: 1; }
+.header-icon {
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #f1f4f6;
+  color: var(--color-muted);
+}
+.header-icon:hover { color: var(--color-primary); }
+</style>

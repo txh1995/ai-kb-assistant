@@ -3,7 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AI 助手</title>
+    <title>DeepSeek Assistant</title>
+    <script type="module">
+      import { getTheme } from '../../lib/storage';
+      import { applyTheme } from '../../lib/theme';
+      applyTheme(await getTheme());
+    </script>
   </head>
   <body>
     <div id="app"></div>
