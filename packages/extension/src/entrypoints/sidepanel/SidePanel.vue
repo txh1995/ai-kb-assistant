@@ -8,6 +8,7 @@ import AppIcon from '../../components/AppIcon.vue';
 import { api } from '../../lib/api';
 import { callBackground, streamChat } from '../../lib/messaging';
 import { getSettings } from '../../lib/storage';
+import { browser } from 'wxt/browser';
 import type { Message, StreamEvent, Session } from '@ai-kb-assistant/shared';
 
 const messages = ref<Message[]>([]);
@@ -22,6 +23,10 @@ let disconnect: (() => void) | null = null;
 
 const WELCOME =
   '你好，我是 DeepSeek Assistant。我可以总结当前网页、提取截图文字、翻译截图内容，并协助完成浏览器任务。有什么可以帮你？';
+
+function openOptionsPage() {
+  void browser.tabs.create({ url: browser.runtime.getURL('/options.html') });
+}
 
 onMounted(async () => {
   const settings = await getSettings();
@@ -180,9 +185,7 @@ function onKeydown(event: KeyboardEvent) {
 
 <template>
   <div class="sidepanel">
-    <AppHeader
-      @open-settings="browser.tabs.create({ url: browser.runtime.getURL('/options.html') })"
-    />
+    <AppHeader @open-settings="openOptionsPage" />
     <div class="body">
       <LeftMenu @action="onMenu" />
       <div class="content">

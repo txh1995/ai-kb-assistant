@@ -91,6 +91,10 @@ function formatKey(e: KeyboardEvent): string {
   return parts.join(' + ');
 }
 
+function closePage() {
+  window.close();
+}
+
 const shortcutLabels: Record<string, string> = {
   capture_ocr: '区域截图提取文字',
   capture_translate: '区域截图翻译',
@@ -101,7 +105,7 @@ const shortcutLabels: Record<string, string> = {
 <template>
   <div class="options-page">
     <header class="brand-bar">
-      <button class="icon-btn" title="返回" @click="window.close()"><AppIcon name="back" /></button>
+      <button class="icon-btn" title="返回" @click="closePage"><AppIcon name="back" /></button>
       <span class="brand">DeepSeek Assistant</span>
     </header>
     <div v-if="!settings" class="loading">加载中…</div>

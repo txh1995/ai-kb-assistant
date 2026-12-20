@@ -10,6 +10,7 @@
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "typecheck": "pnpm --filter @ai-kb-assistant/extension compile",
     "protocol": "pnpm --filter @ai-kb-assistant/shared generate:protocol"
   },
   "devDependencies": {

@@ -7,7 +7,7 @@
     "dev": "wxt",
     "build": "wxt build",
     "zip": "wxt zip",
-    "compile": "tsc --noEmit",
+    "compile": "vue-tsc --noEmit",
     "postinstall": "wxt prepare"
   },
   "dependencies": {
@@ -17,6 +17,7 @@
   "devDependencies": {
     "@vitejs/plugin-vue": "^6.1.2",
     "typescript": "^5.8.0",
+    "vue-tsc": "^3.4.3",
     "wxt": "^0.20.0"
   }
 }
