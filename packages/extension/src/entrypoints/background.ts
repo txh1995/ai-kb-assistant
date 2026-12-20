@@ -98,6 +98,46 @@ export default defineBackground(() => {
     }
   }
 
+  async function captureAndRecognize(mode: 'ocr' | 'translate'): Promise<RuntimeResponse> {
+    const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id == null) {
+      return { ok: false, error: { code: 'NO_TAB', message: '无活动标签页' } };
+    }
+
+    const injection = {
+      target: { tabId: tab.id },
+      files: ['capture.js'],
+    } as unknown as Parameters<typeof browser.scripting.executeScript>[0];
+    await browser.scripting.executeScript(injection);
+    const capture = (await browser.tabs.sendMessage(tab.id, {
+      type: 'start-capture',
+      mode,
+    })) as { ok: boolean; image?: string; error?: ApiError };
+    if (!capture?.ok || !capture.image) {
+      return {
+        ok: false,
+        error: capture?.error ?? { code: 'CAPTURE_FAILED', message: '未获取到截图' },
+      };
+    }
+
+    try {
+      const result = (await request('POST', '/tools/ocr', {
+        image: capture.image,
+        mode,
+      })) as { text: string };
+      await browser.storage.local.set({ lastOcrResult: result.text });
+      return { ok: true, data: { text: result.text } };
+    } catch (e) {
+      return {
+        ok: false,
+        error: (e as { apiError?: ApiError }).apiError ?? {
+          code: 'OCR_FAILED',
+          message: (e as Error).message,
+        },
+      };
+    }
+  }
+
   browser.runtime.onMessage.addListener((msg: RuntimeRequest) => {
     if (msg.kind === 'openSidePanel') {
       void browser.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
@@ -133,25 +173,30 @@ export default defineBackground(() => {
         );
     }
 
-    if (msg.kind === 'capture') {
-      // 截图取字/翻译由快捷键触发，通知当前活动标签页注入截图 UI。
-      return browser.tabs.query({ active: true, currentWindow: true }).then(([tab]) =>
-        tab?.id == null
-          ? ({
+    if (msg.kind === 'captureVisible') {
+      return browser.tabs
+        .query({ active: true, currentWindow: true })
+        .then(async ([tab]) => {
+          if (tab?.windowId == null) {
+            return {
               ok: false,
               error: { code: 'NO_TAB', message: '无活动标签页' },
-            } satisfies RuntimeResponse)
-          : browser.tabs
-              .sendMessage(tab.id, { type: 'start-capture', mode: msg.mode })
-              .then(() => ({ ok: true }) satisfies RuntimeResponse)
-              .catch(
-                (e) =>
-                  ({
-                    ok: false,
-                    error: { code: 'INJECT_FAILED', message: (e as Error).message },
-                  }) satisfies RuntimeResponse,
-              ),
-      );
+            } satisfies RuntimeResponse;
+          }
+          const image = await browser.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+          return { ok: true, data: { image } } satisfies RuntimeResponse;
+        })
+        .catch(
+          (e) =>
+            ({
+              ok: false,
+              error: { code: 'CAPTURE_FAILED', message: (e as Error).message },
+            }) satisfies RuntimeResponse,
+        );
+    }
+
+    if (msg.kind === 'capture') {
+      return captureAndRecognize(msg.mode);
     }
 
     return Promise.resolve({
@@ -176,16 +221,12 @@ export default defineBackground(() => {
   // 快捷键：与 manifest.commands 声明一致
   browser.commands.onCommand.addListener((command) => {
     if (command === 'capture_ocr' || command === 'capture_translate') {
-      void browser.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
-        if (tab?.id != null) {
-          void browser.tabs
-            .sendMessage(tab.id, {
-              type: 'start-capture',
-              mode: command === 'capture_ocr' ? 'ocr' : 'translate',
-            })
-            .catch(() => undefined);
-        }
-      });
+      void browser.runtime
+        .sendMessage({
+          kind: 'capture',
+          mode: command === 'capture_ocr' ? 'ocr' : 'translate',
+        })
+        .catch(() => undefined);
     } else if (command === 'control_browser') {
       void browser.runtime.sendMessage({ kind: 'openSidePanel' }).catch(() => undefined);
     }

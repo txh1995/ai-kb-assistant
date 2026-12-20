@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ref } from 'vue';
 import AppIcon from './AppIcon.vue';
 
 export type MenuAction = 'new' | 'history' | 'ocr' | 'translate' | 'browser' | 'upload';
 
+const { active } = defineProps<{ active: MenuAction }>();
 const emit = defineEmits<{ (e: 'action', action: MenuAction): void }>();
 
 const items: {
@@ -19,10 +19,7 @@ const items: {
   { action: 'upload', icon: 'upload', label: '文件上传到当前会话框' },
 ];
 
-const active = ref<MenuAction>('history');
-
 function onAction(action: MenuAction) {
-  active.value = action;
   emit('action', action);
 }
 </script>

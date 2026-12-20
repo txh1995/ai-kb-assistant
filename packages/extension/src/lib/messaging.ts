@@ -25,6 +25,7 @@ export type RuntimeRequest =
     }
   | { kind: 'stop'; sessionId: string }
   | { kind: 'openSidePanel' }
+  | { kind: 'captureVisible' }
   | { kind: 'capture'; mode: 'ocr' | 'translate' };
 
 export interface RuntimeResponse<T = unknown> {

@@ -21,7 +21,7 @@ export const DEFAULT_SETTINGS: Settings = {
     { action: 'capture_translate', binding: 'Alt+Shift+T' },
     { action: 'control_browser', binding: 'Alt+Shift+B' },
   ],
-  apiToken: '',
+  apiToken: 'change-me',
   theme: 'light',
 };
 
@@ -38,6 +38,7 @@ export async function getSettings(): Promise<Settings> {
     general: { ...DEFAULT_SETTINGS.general, ...(raw.general ?? {}) },
     model: { ...DEFAULT_SETTINGS.model, ...(raw.model ?? {}) },
     shortcuts: raw.shortcuts?.length ? raw.shortcuts : DEFAULT_SETTINGS.shortcuts,
+    apiToken: raw.apiToken || DEFAULT_SETTINGS.apiToken,
   };
 }
 

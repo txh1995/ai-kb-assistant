@@ -4,6 +4,7 @@ import AppHeader from '../../components/AppHeader.vue';
 import LeftMenu, { type MenuAction } from '../../components/LeftMenu.vue';
 import MessageBubble from '../../components/MessageBubble.vue';
 import ModeToggle from '../../components/ModeToggle.vue';
+import HistoryList from '../../components/HistoryList.vue';
 import AppIcon from '../../components/AppIcon.vue';
 import { api } from '../../lib/api';
 import { callBackground, streamChat } from '../../lib/messaging';
@@ -16,8 +17,13 @@ const input = ref('');
 const deepThinking = ref(false);
 const webSearch = ref(false);
 const streaming = ref(false);
+const view = ref<'chat' | 'history'>('chat');
+const activeMenu = ref<MenuAction>('new');
 const currentSession = ref<Session | null>(null);
 const error = ref('');
+const ocrLoading = ref(false);
+const ocrResult = ref('');
+const ocrError = ref('');
 const chatArea = ref<HTMLElement | null>(null);
 let disconnect: (() => void) | null = null;
 
@@ -28,10 +34,56 @@ function openOptionsPage() {
   void browser.tabs.create({ url: browser.runtime.getURL('/options.html') });
 }
 
+async function startCapture(mode: 'ocr' | 'translate') {
+  ocrLoading.value = true;
+  ocrError.value = '';
+  ocrResult.value = '';
+  try {
+    const result = await callBackground<{ text: string }>({ kind: 'capture', mode });
+    ocrResult.value = result.text || '未识别到文字';
+  } catch (e) {
+    ocrError.value = (e as Error).message;
+  } finally {
+    ocrLoading.value = false;
+  }
+}
+
+async function copyOcr() {
+  try {
+    await navigator.clipboard.writeText(ocrResult.value);
+  } catch {
+    ocrError.value = '复制失败';
+  }
+}
+
+async function openHistorySession(session: Session) {
+  disconnect?.();
+  currentSession.value = session;
+  error.value = '';
+  streaming.value = false;
+  try {
+    const detail = await api.getSession(session.id);
+    currentSession.value = detail.session;
+    messages.value = detail.messages;
+  } catch {
+    messages.value = [];
+  }
+  view.value = 'chat';
+  activeMenu.value = 'new';
+  await scrollToBottom();
+}
+
 onMounted(async () => {
   const settings = await getSettings();
   deepThinking.value = settings.model.reasoningLevel !== '标准推理';
   messages.value = [];
+
+  const stored = await browser.storage.local.get('lastOcrResult');
+  if (typeof stored.lastOcrResult === 'string') ocrResult.value = stored.lastOcrResult;
+  browser.storage.onChanged.addListener((changes) => {
+    const value = changes.lastOcrResult?.newValue;
+    if (typeof value === 'string') ocrResult.value = value;
+  });
 });
 
 async function scrollToBottom() {
@@ -152,22 +204,20 @@ async function stop() {
 }
 
 async function onMenu(action: MenuAction) {
+  activeMenu.value = action;
   switch (action) {
     case 'new':
       newSession();
+      view.value = 'chat';
       break;
     case 'history':
+      view.value = 'history';
+      break;
     case 'ocr':
     case 'translate':
+      await startCapture(action);
+      break;
     case 'browser':
-      await callBackground({ kind: 'capture', mode: action === 'ocr' ? 'ocr' : 'translate' }).catch(
-        () => undefined,
-      );
-      // 历史页为独立入口，这里通过标签页打开
-      if (action === 'history') {
-        const url = browser.runtime.getURL('/history.html');
-        await browser.tabs.create({ url });
-      }
       break;
     case 'upload':
       // 文件上传入口：交由后端 /tools/upload 处理，UI 预留
@@ -187,67 +237,92 @@ function onKeydown(event: KeyboardEvent) {
   <div class="sidepanel">
     <AppHeader @open-settings="openOptionsPage" />
     <div class="body">
-      <LeftMenu @action="onMenu" />
+      <LeftMenu :active="activeMenu" @action="onMenu" />
       <div class="content">
-        <div ref="chatArea" class="chat-area">
-          <template v-if="!messages.length">
-            <div class="welcome">
-              <div class="welcome-logo">AI</div>
-              <h2>DeepSeek Assistant</h2>
-              <p>{{ WELCOME }}</p>
+        <HistoryList v-if="view === 'history'" @select="openHistorySession" />
+        <template v-else>
+          <div ref="chatArea" class="chat-area">
+            <template v-if="!messages.length">
+              <div class="welcome">
+                <div class="welcome-logo">AI</div>
+                <h2>DeepSeek Assistant</h2>
+                <p>{{ WELCOME }}</p>
+              </div>
+            </template>
+            <MessageBubble v-for="m in messages" :key="m.id" :message="m" />
+            <div v-if="error" class="error-banner">
+              {{ error }}<button @click="error = ''">关闭</button>
             </div>
-          </template>
-          <MessageBubble v-for="m in messages" :key="m.id" :message="m" />
-          <div v-if="error" class="error-banner">
-            {{ error }}<button @click="error = ''">关闭</button>
           </div>
-        </div>
 
-        <div class="composer">
-          <div class="composer-box">
-            <textarea
-              v-model="input"
-              rows="2"
-              placeholder="向 DeepSeek 提问…"
-              @keydown="onKeydown"
-            />
-            <div class="composer-tools">
-              <ModeToggle
-                label="深度思考"
-                icon="bulb"
-                :active="deepThinking"
-                @toggle="deepThinking = !deepThinking"
+          <div class="composer">
+            <div class="composer-box">
+              <textarea
+                v-model="input"
+                rows="2"
+                placeholder="向 DeepSeek 提问…"
+                @keydown="onKeydown"
               />
-              <ModeToggle
-                label="智能搜索"
-                icon="search"
-                :active="webSearch"
-                @toggle="webSearch = !webSearch"
-              />
-              <div class="composer-actions">
-                <button v-if="streaming" class="send-btn stop-btn" title="停止生成" @click="stop">
-                  <AppIcon name="stop" :size="12" />
-                </button>
-                <button
-                  v-else
-                  class="send-btn"
-                  title="发送"
-                  :disabled="!input.trim()"
-                  @click="send"
-                >
-                  <AppIcon name="send" :size="13" />
-                </button>
+              <div class="composer-tools">
+                <ModeToggle
+                  label="深度思考"
+                  icon="bulb"
+                  :active="deepThinking"
+                  @toggle="deepThinking = !deepThinking"
+                />
+                <ModeToggle
+                  label="智能搜索"
+                  icon="search"
+                  :active="webSearch"
+                  @toggle="webSearch = !webSearch"
+                />
+                <div class="composer-actions">
+                  <button v-if="streaming" class="send-btn stop-btn" title="停止生成" @click="stop">
+                    <AppIcon name="stop" :size="12" />
+                  </button>
+                  <button
+                    v-else
+                    class="send-btn"
+                    title="发送"
+                    :disabled="!input.trim()"
+                    @click="send"
+                  >
+                    <AppIcon name="send" :size="13" />
+                  </button>
+                </div>
               </div>
             </div>
           </div>
+        </template>
+      </div>
+    </div>
+
+    <div v-if="ocrLoading" class="capture-hint">请在页面上拖拽选择要识别的区域…</div>
+
+    <div v-if="ocrResult || ocrError" class="ocr-result">
+      <div class="ocr-result-head">
+        <span>识别结果</span>
+        <div class="ocr-result-actions">
+          <button v-if="ocrResult" @click="copyOcr">复制</button>
+          <button
+            @click="
+              ocrResult = '';
+              ocrError = '';
+            "
+          >
+            关闭
+          </button>
         </div>
       </div>
+      <div v-if="ocrError" class="ocr-error">{{ ocrError }}</div>
+      <pre v-else>{{ ocrResult }}</pre>
     </div>
   </div>
 </template>
 
 <style scoped>
 .sidepanel {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100vh;
@@ -369,5 +444,65 @@ function onKeydown(event: KeyboardEvent) {
 }
 .stop-btn:hover {
   background: #dc2626;
+}
+.capture-hint {
+  position: absolute;
+  left: 44px;
+  right: 0;
+  top: 44px;
+  z-index: 20;
+  padding: 8px 12px;
+  background: rgba(17, 24, 39, 0.88);
+  color: #fff;
+  font-size: 12px;
+  text-align: center;
+}
+.ocr-result {
+  position: absolute;
+  left: 44px;
+  right: 0;
+  bottom: 0;
+  z-index: 21;
+  max-height: 55%;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.06);
+}
+.ocr-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.ocr-result-actions {
+  display: flex;
+  gap: 8px;
+}
+.ocr-result-actions button {
+  border: none;
+  background: transparent;
+  color: var(--color-primary);
+  font-size: 11px;
+  padding: 2px 4px;
+}
+.ocr-result pre {
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-text);
+}
+.ocr-error {
+  font-size: 12px;
+  color: var(--color-danger);
 }
 </style>
