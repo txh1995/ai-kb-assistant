@@ -23,7 +23,8 @@ const groups = computed(() => {
   const kw = keyword.value.trim().toLowerCase();
   const sorted = [...sessions.value].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   for (const s of sorted) {
-    if (kw && !(s.title.toLowerCase().includes(kw) || (s.summary ?? '').toLowerCase().includes(kw))) continue;
+    if (kw && !(s.title.toLowerCase().includes(kw) || (s.summary ?? '').toLowerCase().includes(kw)))
+      continue;
     const t = new Date(s.updatedAt).getTime();
     if (t >= today) result[0].items.push(s);
     else if (t >= yesterday) result[1].items.push(s);
@@ -33,7 +34,11 @@ const groups = computed(() => {
 });
 
 onMounted(async () => {
-  try { sessions.value = await api.listSessions(); } catch { sessions.value = []; }
+  try {
+    sessions.value = await api.listSessions();
+  } catch {
+    sessions.value = [];
+  }
   loading.value = false;
 });
 
@@ -61,7 +66,9 @@ async function openSession(session: Session) {
 
 <template>
   <div class="history-page">
-    <AppHeader @open-settings="browser.tabs.create({ url: browser.runtime.getURL('/options.html') })" />
+    <AppHeader
+      @open-settings="browser.tabs.create({ url: browser.runtime.getURL('/options.html') })"
+    />
     <div class="body">
       <LeftMenu @action="() => undefined" />
       <main class="main">
@@ -86,30 +93,95 @@ async function openSession(session: Session) {
 </template>
 
 <style scoped>
-.history-page { display: flex; flex-direction: column; height: 100vh; background: var(--color-bg); }
-.body { display: flex; flex: 1; min-height: 0; }
-.main { flex: 1; min-width: 0; overflow-y: auto; padding: var(--sp-lg); }
-.page-title { font-size: var(--fs-h3); font-weight: 600; color: var(--color-text); margin-bottom: var(--sp-md); }
+.history-page {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--color-bg);
+}
+.body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.main {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: var(--sp-lg);
+}
+.page-title {
+  font-size: var(--fs-h3);
+  font-weight: 600;
+  color: var(--color-text);
+  margin-bottom: var(--sp-md);
+}
 .search-box {
-  display: flex; align-items: center; gap: var(--sp-sm);
-  padding: 6px 10px; border: 1px solid var(--color-border); border-radius: var(--radius-sm);
-  background: var(--color-surface); color: var(--color-muted);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+  padding: 6px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-muted);
 }
-.search-box input { flex: 1; border: none; outline: none; background: transparent; color: var(--color-text); font-size: var(--fs-body); }
-.group { margin-top: var(--sp-lg); }
-.group-title { font-size: var(--fs-small); color: var(--color-muted); margin: 0 0 var(--sp-sm); }
+.search-box input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--fs-body);
+}
+.group {
+  margin-top: var(--sp-lg);
+}
+.group-title {
+  font-size: var(--fs-small);
+  color: var(--color-muted);
+  margin: 0 0 var(--sp-sm);
+}
 .session-item {
-  display: flex; flex-direction: column; gap: 2px; width: 100%;
-  padding: var(--sp-md); margin-bottom: var(--sp-sm); text-align: left;
-  border: 1px solid var(--color-border); border-radius: var(--radius);
-  background: var(--color-surface); color: var(--color-text); position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: var(--sp-md);
+  margin-bottom: var(--sp-sm);
+  text-align: left;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-text);
+  position: relative;
 }
-.session-item:hover { border-color: var(--color-primary); }
-.session-title { font-weight: 600; font-size: var(--fs-body); padding-right: 60px; }
+.session-item:hover {
+  border-color: var(--color-primary);
+}
+.session-title {
+  font-weight: 600;
+  font-size: var(--fs-body);
+  padding-right: 60px;
+}
 .session-summary {
-  color: var(--color-muted); font-size: var(--fs-small);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 60px;
+  color: var(--color-muted);
+  font-size: var(--fs-small);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-right: 60px;
 }
-.session-time { position: absolute; right: var(--sp-md); top: var(--sp-md); color: var(--color-muted); font-size: var(--fs-small); }
-.empty { text-align: center; color: var(--color-muted); padding: 40px 0; }
+.session-time {
+  position: absolute;
+  right: var(--sp-md);
+  top: var(--sp-md);
+  color: var(--color-muted);
+  font-size: var(--fs-small);
+}
+.empty {
+  text-align: center;
+  color: var(--color-muted);
+  padding: 40px 0;
+}
 </style>

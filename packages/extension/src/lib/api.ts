@@ -1,4 +1,10 @@
-import type { BillingSummary, Message, ProviderConfig, Session, Settings } from '@ai-kb-assistant/shared';
+import type {
+  BillingSummary,
+  Message,
+  ProviderConfig,
+  Session,
+  Settings,
+} from '@ai-kb-assistant/shared';
 import { callBackground } from './messaging';
 
 /**
@@ -7,9 +13,12 @@ import { callBackground } from './messaging';
  */
 
 export const api = {
-  health: () => callBackground<{ status: string; version: string }>({
-    kind: 'api', method: 'GET', path: '/health',
-  }),
+  health: () =>
+    callBackground<{ status: string; version: string }>({
+      kind: 'api',
+      method: 'GET',
+      path: '/health',
+    }),
 
   listSessions: (keyword?: string, group?: string) => {
     const q = new URLSearchParams();
@@ -17,64 +26,118 @@ export const api = {
     if (group) q.set('group', group);
     const qs = q.toString();
     return callBackground<Session[]>({
-      kind: 'api', method: 'GET', path: `/sessions${qs ? `?${qs}` : ''}`,
+      kind: 'api',
+      method: 'GET',
+      path: `/sessions${qs ? `?${qs}` : ''}`,
     });
   },
 
-  getSession: (id: string) => callBackground<{ session: Session; messages: Message[] }>({
-    kind: 'api', method: 'GET', path: `/sessions/${encodeURIComponent(id)}`,
-  }),
+  getSession: (id: string) =>
+    callBackground<{ session: Session; messages: Message[] }>({
+      kind: 'api',
+      method: 'GET',
+      path: `/sessions/${encodeURIComponent(id)}`,
+    }),
 
-  createSession: (title?: string, model?: string) => callBackground<Session>({
-    kind: 'api', method: 'POST', path: '/sessions', body: { title, model },
-  }),
+  createSession: (title?: string, model?: string) =>
+    callBackground<Session>({
+      kind: 'api',
+      method: 'POST',
+      path: '/sessions',
+      body: { title, model },
+    }),
 
-  updateSession: (id: string, patch: Partial<Pick<Session, 'title' | 'model'>>) => callBackground<Session>({
-    kind: 'api', method: 'PATCH', path: `/sessions/${encodeURIComponent(id)}`, body: patch,
-  }),
+  updateSession: (id: string, patch: Partial<Pick<Session, 'title' | 'model'>>) =>
+    callBackground<Session>({
+      kind: 'api',
+      method: 'PATCH',
+      path: `/sessions/${encodeURIComponent(id)}`,
+      body: patch,
+    }),
 
-  deleteSession: (id: string) => callBackground<void>({
-    kind: 'api', method: 'DELETE', path: `/sessions/${encodeURIComponent(id)}`,
-  }),
+  deleteSession: (id: string) =>
+    callBackground<void>({
+      kind: 'api',
+      method: 'DELETE',
+      path: `/sessions/${encodeURIComponent(id)}`,
+    }),
 
-  stop: (sessionId: string) => callBackground<{ stopped: boolean }>({
-    kind: 'stop', sessionId,
-  }),
+  stop: (sessionId: string) =>
+    callBackground<{ stopped: boolean }>({
+      kind: 'stop',
+      sessionId,
+    }),
 
-  summarize: (payload: { sessionId?: string; pageHtml?: string; text?: string }) => callBackground<{
-    moduleCount: number;
-    items: { title: string; points: string[] }[];
-  }>({ kind: 'api', method: 'POST', path: '/chat/summarize', body: payload }),
+  summarize: (payload: { sessionId?: string; pageHtml?: string; text?: string }) =>
+    callBackground<{
+      moduleCount: number;
+      items: { title: string; points: string[] }[];
+    }>({ kind: 'api', method: 'POST', path: '/chat/summarize', body: payload }),
 
-  models: () => callBackground<{ id: string; name: string; reasoning: boolean }[]>({
-    kind: 'api', method: 'GET', path: '/chat/models',
-  }),
+  models: () =>
+    callBackground<{ id: string; name: string; reasoning: boolean }[]>({
+      kind: 'api',
+      method: 'GET',
+      path: '/chat/models',
+    }),
 
   getSettings: () => callBackground<Settings>({ kind: 'api', method: 'GET', path: '/settings' }),
-  saveSettings: (settings: Settings) => callBackground<{ saved: boolean }>({
-    kind: 'api', method: 'PUT', path: '/settings', body: settings,
-  }),
-  resetSettings: (scope?: string) => callBackground<Settings>({
-    kind: 'api', method: 'POST', path: '/settings/reset', body: { scope },
-  }),
+  saveSettings: (settings: Settings) =>
+    callBackground<{ saved: boolean }>({
+      kind: 'api',
+      method: 'PUT',
+      path: '/settings',
+      body: settings,
+    }),
+  resetSettings: (scope?: string) =>
+    callBackground<Settings>({
+      kind: 'api',
+      method: 'POST',
+      path: '/settings/reset',
+      body: { scope },
+    }),
 
-  providers: () => callBackground<ProviderConfig[]>({ kind: 'api', method: 'GET', path: '/settings/providers' }),
-  addProvider: (provider: Omit<ProviderConfig, 'id'>) => callBackground<ProviderConfig>({
-    kind: 'api', method: 'POST', path: '/settings/providers', body: provider,
-  }),
+  providers: () =>
+    callBackground<ProviderConfig[]>({ kind: 'api', method: 'GET', path: '/settings/providers' }),
+  addProvider: (provider: Omit<ProviderConfig, 'id'>) =>
+    callBackground<ProviderConfig>({
+      kind: 'api',
+      method: 'POST',
+      path: '/settings/providers',
+      body: provider,
+    }),
 
-  billing: () => callBackground<BillingSummary>({ kind: 'api', method: 'GET', path: '/billing/summary' }),
+  billing: () =>
+    callBackground<BillingSummary>({ kind: 'api', method: 'GET', path: '/billing/summary' }),
 
-  ocr: (image: string, region?: unknown) => callBackground<{ text: string; confidence?: number }>({
-    kind: 'api', method: 'POST', path: '/tools/ocr', body: { image, region },
-  }),
-  translate: (input: { image?: string; text?: string; targetLang: string }) => callBackground<{ text: string }>({
-    kind: 'api', method: 'POST', path: '/tools/translate', body: input,
-  }),
-  search: (query: string) => callBackground<{ results: { title: string; url: string; snippet: string }[]; summary: string }>({
-    kind: 'api', method: 'POST', path: '/tools/search', body: { query },
-  }),
-  upload: (sessionId: string, file: unknown) => callBackground<{ id: string; summary: string }>({
-    kind: 'api', method: 'POST', path: '/tools/upload', body: { session_id: sessionId, file },
-  }),
+  ocr: (image: string, region?: unknown) =>
+    callBackground<{ text: string; confidence?: number }>({
+      kind: 'api',
+      method: 'POST',
+      path: '/tools/ocr',
+      body: { image, region },
+    }),
+  translate: (input: { image?: string; text?: string; targetLang: string }) =>
+    callBackground<{ text: string }>({
+      kind: 'api',
+      method: 'POST',
+      path: '/tools/translate',
+      body: input,
+    }),
+  search: (query: string) =>
+    callBackground<{ results: { title: string; url: string; snippet: string }[]; summary: string }>(
+      {
+        kind: 'api',
+        method: 'POST',
+        path: '/tools/search',
+        body: { query },
+      },
+    ),
+  upload: (sessionId: string, file: unknown) =>
+    callBackground<{ id: string; summary: string }>({
+      kind: 'api',
+      method: 'POST',
+      path: '/tools/upload',
+      body: { session_id: sessionId, file },
+    }),
 };

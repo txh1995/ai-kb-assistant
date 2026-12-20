@@ -2,9 +2,9 @@ name: server
 
 on:
   push:
-    paths: ["packages/server/**"]
+    paths: ['packages/server/**']
   pull_request:
-    paths: ["packages/server/**"]
+    paths: ['packages/server/**']
 
 jobs:
   check:

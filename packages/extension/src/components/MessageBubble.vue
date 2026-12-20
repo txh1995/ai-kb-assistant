@@ -70,8 +70,15 @@ async function copy() {
 </template>
 
 <style scoped>
-.bubble-row { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 16px; }
-.bubble-row.user { justify-content: flex-end; }
+.bubble-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.bubble-row.user {
+  justify-content: flex-end;
+}
 
 .avatar {
   flex-shrink: 0;
@@ -81,13 +88,40 @@ async function copy() {
   place-items: center;
   color: #fff;
 }
-.ai-avatar { border-radius: 7px; background: var(--color-primary); }
-.user-avatar { width: 26px; height: 26px; border-radius: 50%; background: #263243; }
+.ai-avatar {
+  border-radius: 7px;
+  background: var(--color-primary);
+}
+.user-avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #263243;
+}
 
-.bubble { padding: 10px 12px; border-radius: 12px; font-size: 13px; line-height: 1.65; }
-.assistant-bubble { flex: 1; min-width: 0; background: #fff; border: 1px solid var(--color-border); }
-.assistant-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
-.assistant-name { color: var(--color-primary); font-weight: 600; font-size: 12px; }
+.bubble {
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.assistant-bubble {
+  flex: 1;
+  min-width: 0;
+  background: #fff;
+  border: 1px solid var(--color-border);
+}
+.assistant-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.assistant-name {
+  color: var(--color-primary);
+  font-weight: 600;
+  font-size: 12px;
+}
 .collapse-btn {
   display: inline-flex;
   align-items: center;
@@ -98,12 +132,26 @@ async function copy() {
   font-size: 11px;
   padding: 0;
 }
-.collapse-btn:hover { color: var(--color-primary); }
+.collapse-btn:hover {
+  color: var(--color-primary);
+}
 
-.content { white-space: pre-wrap; word-break: break-word; color: #4b5563; }
-.content.streaming { color: #4b5563; }
-.user-bubble { max-width: 76%; background: var(--color-primary); border: 1px solid transparent; }
-.user-bubble .content { color: #fff; }
+.content {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #4b5563;
+}
+.content.streaming {
+  color: #4b5563;
+}
+.user-bubble {
+  max-width: 76%;
+  background: var(--color-primary);
+  border: 1px solid transparent;
+}
+.user-bubble .content {
+  color: #fff;
+}
 .caret {
   display: inline-block;
   width: 6px;
@@ -112,9 +160,15 @@ async function copy() {
   animation: blink 1s steps(2) infinite;
   vertical-align: -2px;
 }
-@keyframes blink { 50% { opacity: 0; } }
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
 
-.reasoning { margin-bottom: 6px; }
+.reasoning {
+  margin-bottom: 6px;
+}
 .reasoning-toggle {
   display: inline-flex;
   align-items: center;
@@ -125,7 +179,9 @@ async function copy() {
   font-size: var(--fs-small);
   padding: 0;
 }
-.reasoning-toggle .flipped { transform: rotate(180deg); }
+.reasoning-toggle .flipped {
+  transform: rotate(180deg);
+}
 .reasoning-body {
   margin-top: 6px;
   padding: 8px;
@@ -135,7 +191,9 @@ async function copy() {
   font-size: var(--fs-small);
   white-space: pre-wrap;
 }
-.actions { margin-top: 6px; }
+.actions {
+  margin-top: 6px;
+}
 .copy-btn {
   display: inline-flex;
   align-items: center;
@@ -146,5 +204,7 @@ async function copy() {
   font-size: 11px;
   padding: 0;
 }
-.copy-btn:hover { color: var(--color-primary); }
+.copy-btn:hover {
+  color: var(--color-primary);
+}
 </style>

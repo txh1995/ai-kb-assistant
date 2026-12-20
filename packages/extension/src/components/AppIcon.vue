@@ -1,7 +1,30 @@
 <script setup lang="ts">
 // 轻量内联图标集，避免引入图标库。
 const props = defineProps<{
-  name: 'new' | 'history' | 'ocr' | 'translate' | 'browser' | 'upload' | 'settings' | 'sun' | 'moon' | 'search' | 'brain' | 'bulb' | 'send' | 'stop' | 'copy' | 'back' | 'plus' | 'model' | 'ai' | 'user' | 'minus-square' | 'at' | 'chevron';
+  name:
+    | 'new'
+    | 'history'
+    | 'ocr'
+    | 'translate'
+    | 'browser'
+    | 'upload'
+    | 'settings'
+    | 'sun'
+    | 'moon'
+    | 'search'
+    | 'brain'
+    | 'bulb'
+    | 'send'
+    | 'stop'
+    | 'copy'
+    | 'back'
+    | 'plus'
+    | 'model'
+    | 'ai'
+    | 'user'
+    | 'minus-square'
+    | 'at'
+    | 'chevron';
   size?: number;
 }>();
 
@@ -12,11 +35,13 @@ const paths: Record<string, string> = {
   translate: 'M4 5h11M9 5v2c0 3-2 5-5 6M6 9c0 3 3 5 6 6M14 20l4-9 4 9M15.5 17h5',
   browser: 'M4 5h16v14H4zM4 9h16M8 5v4',
   upload: 'M12 16V4m0 0L8 8m4-4 4 4M5 16v3h14v-3',
-  settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12a7 7 0 0 0-.1-1l2-1.6-2-3.4-2.4 1a7 7 0 0 0-1.7-1L14.5 3h-4l-.3 2.9a7 7 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7 7 0 0 0 0 2.2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 1.7 1l.3 2.9h4l.3-2.9a7 7 0 0 0 1.7-1l2.4 1 2-3.4-2-1.6c.1-.3.1-.7.1-1z',
+  settings:
+    'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12a7 7 0 0 0-.1-1l2-1.6-2-3.4-2.4 1a7 7 0 0 0-1.7-1L14.5 3h-4l-.3 2.9a7 7 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7 7 0 0 0 0 2.2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 1.7 1l.3 2.9h4l.3-2.9a7 7 0 0 0 1.7-1l2.4 1 2-3.4-2-1.6c.1-.3.1-.7.1-1z',
   sun: 'M12 4V2m0 20v-2M4 12H2m20 0h-2M5 5 3.6 3.6M20.4 20.4 19 19M5 19l-1.4 1.4M20.4 3.6 19 5M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
   moon: 'M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z',
   search: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4-4',
-  brain: 'M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 1 5 3 3 0 0 0 4 3V4zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-1 5 3 3 0 0 1-4 3V4z',
+  brain:
+    'M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 1 5 3 3 0 0 0 4 3V4zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-1 5 3 3 0 0 1-4 3V4z',
   bulb: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.8 1 1.5 1 2.5h6c0-1 .3-1.7 1-2.5A6 6 0 0 0 12 3z',
   user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
   'minus-square': 'M5 5h14v14H5zM9 12h6',

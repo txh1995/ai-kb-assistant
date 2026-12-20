@@ -7,8 +7,22 @@ import type { ApiError, StreamEvent } from '@ai-kb-assistant/shared';
  */
 
 export type RuntimeRequest =
-  | { kind: 'api'; method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; body?: unknown }
-  | { kind: 'chat'; sessionId: string; content: string; context?: string; deepThinking?: boolean; webSearch?: boolean; model?: string; provider?: 'local' | 'official' }
+  | {
+      kind: 'api';
+      method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+      path: string;
+      body?: unknown;
+    }
+  | {
+      kind: 'chat';
+      sessionId: string;
+      content: string;
+      context?: string;
+      deepThinking?: boolean;
+      webSearch?: boolean;
+      model?: string;
+      provider?: 'local' | 'official';
+    }
   | { kind: 'stop'; sessionId: string }
   | { kind: 'openSidePanel' }
   | { kind: 'capture'; mode: 'ocr' | 'translate' };
@@ -36,9 +50,11 @@ export function streamChat(
   onError?: (error: ApiError) => void,
 ): () => void {
   const port = browser.runtime.connect({ name: 'chat-stream' });
-  port.onMessage.addListener((msg: StreamEvent | { type: 'error'; code: string; message: string }) => {
-    onEvent(msg as StreamEvent);
-  });
+  port.onMessage.addListener(
+    (msg: StreamEvent | { type: 'error'; code: string; message: string }) => {
+      onEvent(msg as StreamEvent);
+    },
+  );
   port.onDisconnect.addListener(() => {
     const err = browser.runtime.lastError?.message;
     if (err) onError?.({ code: 'STREAM_DISCONNECTED', message: err });

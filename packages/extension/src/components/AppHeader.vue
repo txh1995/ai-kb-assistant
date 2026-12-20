@@ -67,12 +67,21 @@ async function copyModel() {
         <option v-if="!models.length" :value="currentModel">{{ currentModel }}</option>
         <option v-for="m in models" :key="m.id" :value="m.id">{{ m.name }}</option>
       </select>
-      <span class="chip-copy" role="button" :title="copied ? '已复制' : '复制模型名'" @click="copyModel">
+      <span
+        class="chip-copy"
+        role="button"
+        :title="copied ? '已复制' : '复制模型名'"
+        @click="copyModel"
+      >
         <AppIcon name="copy" :size="12" />
       </span>
     </div>
     <div class="spacer" />
-    <button class="header-icon" :title="theme === 'light' ? '切换深色' : '切换浅色'" @click="toggleTheme">
+    <button
+      class="header-icon"
+      :title="theme === 'light' ? '切换深色' : '切换浅色'"
+      @click="toggleTheme"
+    >
       <AppIcon :name="theme === 'light' ? 'moon' : 'sun'" :size="16" />
     </button>
     <button class="header-icon" title="设置" @click="emit('open-settings')">
@@ -120,7 +129,9 @@ async function copyModel() {
   background: #c9d2da;
   flex-shrink: 0;
 }
-.status-dot.online { background: var(--color-primary); }
+.status-dot.online {
+  background: var(--color-primary);
+}
 .model-chip select {
   border: none;
   background: transparent;
@@ -136,7 +147,9 @@ async function copyModel() {
   color: var(--color-muted);
   cursor: pointer;
 }
-.spacer { flex: 1; }
+.spacer {
+  flex: 1;
+}
 .header-icon {
   width: 26px;
   height: 26px;
@@ -147,5 +160,7 @@ async function copyModel() {
   background: #f1f4f6;
   color: var(--color-muted);
 }
-.header-icon:hover { color: var(--color-primary); }
+.header-icon:hover {
+  color: var(--color-primary);
+}
 </style>

@@ -6,10 +6,22 @@
     "dev:server": "uv run --directory packages/server uvicorn ai_kb_assistant.api.app:app --host 127.0.0.1 --port 8000 --reload",
     "dev:extension": "pnpm --filter @ai-kb-assistant/extension dev",
     "build": "pnpm --filter @ai-kb-assistant/extension build",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "protocol": "pnpm --filter @ai-kb-assistant/shared generate:protocol"
   },
   "devDependencies": {
-    "concurrently": "^9.1.0"
+    "@eslint/js": "^10.0.1",
+    "concurrently": "^9.1.0",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-plugin-vue": "^10.13.0",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.3",
+    "typescript-eslint": "^8.76.0",
+    "vue-eslint-parser": "^10.5.1"
   },
   "packageManager": "pnpm@10.12.1"
 }

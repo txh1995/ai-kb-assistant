@@ -37,6 +37,8 @@ pnpm dev
 
 - 后端：`http://127.0.0.1:8000`，仅监听本机。
 - 扩展：`pnpm dev:extension` 载入未打包插件；点击工具栏图标打开侧边栏；`pnpm build` 生成生产包。
+- 代码检查：`pnpm lint`；自动修复：`pnpm lint:fix`。
+- 格式检查：`pnpm format:check`；统一格式化：`pnpm format`。
 - 协议：后端启动后执行 `pnpm protocol`，生成 `packages/shared/src/protocol.ts`。
 - 数据库：默认落在仓库根 `data/app.db`，用 `uv run --directory packages/server python scripts/init_db.py` 初始化。
 

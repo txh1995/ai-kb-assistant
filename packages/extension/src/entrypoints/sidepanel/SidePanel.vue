@@ -20,7 +20,8 @@ const error = ref('');
 const chatArea = ref<HTMLElement | null>(null);
 let disconnect: (() => void) | null = null;
 
-const WELCOME = '你好，我是 DeepSeek Assistant。我可以总结当前网页、提取截图文字、翻译截图内容，并协助完成浏览器任务。有什么可以帮你？';
+const WELCOME =
+  '你好，我是 DeepSeek Assistant。我可以总结当前网页、提取截图文字、翻译截图内容，并协助完成浏览器任务。有什么可以帮你？';
 
 onMounted(async () => {
   const settings = await getSettings();
@@ -132,11 +133,17 @@ async function send() {
 
 async function stop() {
   if (currentSession.value) {
-    try { await api.stop(currentSession.value.id); } catch { /* ignore */ }
+    try {
+      await api.stop(currentSession.value.id);
+    } catch {
+      /* ignore */
+    }
   }
   disconnect?.();
   streaming.value = false;
-  messages.value.forEach((m) => { if (m.status === 'streaming') m.status = 'stopped'; });
+  messages.value.forEach((m) => {
+    if (m.status === 'streaming') m.status = 'stopped';
+  });
 }
 
 async function onMenu(action: MenuAction) {
@@ -148,7 +155,9 @@ async function onMenu(action: MenuAction) {
     case 'ocr':
     case 'translate':
     case 'browser':
-      await callBackground({ kind: 'capture', mode: action === 'ocr' ? 'ocr' : 'translate' }).catch(() => undefined);
+      await callBackground({ kind: 'capture', mode: action === 'ocr' ? 'ocr' : 'translate' }).catch(
+        () => undefined,
+      );
       // 历史页为独立入口，这里通过标签页打开
       if (action === 'history') {
         const url = browser.runtime.getURL('/history.html');
@@ -171,7 +180,9 @@ function onKeydown(event: KeyboardEvent) {
 
 <template>
   <div class="sidepanel">
-    <AppHeader @open-settings="browser.tabs.create({ url: browser.runtime.getURL('/options.html') })" />
+    <AppHeader
+      @open-settings="browser.tabs.create({ url: browser.runtime.getURL('/options.html') })"
+    />
     <div class="body">
       <LeftMenu @action="onMenu" />
       <div class="content">
@@ -184,7 +195,9 @@ function onKeydown(event: KeyboardEvent) {
             </div>
           </template>
           <MessageBubble v-for="m in messages" :key="m.id" :message="m" />
-          <div v-if="error" class="error-banner">{{ error }}<button @click="error = ''">关闭</button></div>
+          <div v-if="error" class="error-banner">
+            {{ error }}<button @click="error = ''">关闭</button>
+          </div>
         </div>
 
         <div class="composer">
@@ -196,13 +209,29 @@ function onKeydown(event: KeyboardEvent) {
               @keydown="onKeydown"
             />
             <div class="composer-tools">
-              <ModeToggle label="深度思考" icon="bulb" :active="deepThinking" @toggle="deepThinking = !deepThinking" />
-              <ModeToggle label="智能搜索" icon="search" :active="webSearch" @toggle="webSearch = !webSearch" />
+              <ModeToggle
+                label="深度思考"
+                icon="bulb"
+                :active="deepThinking"
+                @toggle="deepThinking = !deepThinking"
+              />
+              <ModeToggle
+                label="智能搜索"
+                icon="search"
+                :active="webSearch"
+                @toggle="webSearch = !webSearch"
+              />
               <div class="composer-actions">
                 <button v-if="streaming" class="send-btn stop-btn" title="停止生成" @click="stop">
                   <AppIcon name="stop" :size="12" />
                 </button>
-                <button v-else class="send-btn" title="发送" :disabled="!input.trim()" @click="send">
+                <button
+                  v-else
+                  class="send-btn"
+                  title="发送"
+                  :disabled="!input.trim()"
+                  @click="send"
+                >
                   <AppIcon name="send" :size="13" />
                 </button>
               </div>
@@ -223,31 +252,76 @@ function onKeydown(event: KeyboardEvent) {
   overflow: hidden;
   background: transparent;
 }
-.body { display: flex; flex: 1; min-height: 0; }
-.content { display: flex; flex-direction: column; flex: 1; min-width: 0; }
-.chat-area { flex: 1; overflow-y: auto; padding: 12px 14px 16px; }
-.welcome { text-align: center; padding-top: 15vh; color: var(--color-muted); }
-.welcome-logo {
-  width: 42px; height: 42px; margin: 0 auto var(--sp-md);
-  border-radius: 12px; display: grid; place-items: center;
-  background: var(--color-primary); color: #fff; font-weight: 700;
+.body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
 }
-.welcome h2 { color: var(--color-text); margin: 0 0 var(--sp-sm); font-size: var(--fs-h3); }
-.welcome p { font-size: var(--fs-small); line-height: 1.7; }
+.content {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+.chat-area {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 14px 16px;
+}
+.welcome {
+  text-align: center;
+  padding-top: 15vh;
+  color: var(--color-muted);
+}
+.welcome-logo {
+  width: 42px;
+  height: 42px;
+  margin: 0 auto var(--sp-md);
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--color-primary);
+  color: #fff;
+  font-weight: 700;
+}
+.welcome h2 {
+  color: var(--color-text);
+  margin: 0 0 var(--sp-sm);
+  font-size: var(--fs-h3);
+}
+.welcome p {
+  font-size: var(--fs-small);
+  line-height: 1.7;
+}
 .error-banner {
-  display: flex; justify-content: space-between; align-items: center;
-  padding: 8px 10px; margin-bottom: 10px;
-  border-radius: 8px; background: #fdecea; color: var(--color-danger);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: #fdecea;
+  color: var(--color-danger);
   font-size: var(--fs-small);
 }
-.error-banner button { border: none; background: transparent; color: inherit; }
-.composer { border-top: 1px solid var(--color-border); background: var(--color-surface); padding: 10px 12px; }
+.error-banner button {
+  border: none;
+  background: transparent;
+  color: inherit;
+}
+.composer {
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+  padding: 10px 12px;
+}
 .composer-box {
   border: 1px solid var(--color-border);
   border-radius: 12px;
   padding: 10px 11px 9px;
 }
-.composer-box:focus-within { border-color: var(--color-primary); }
+.composer-box:focus-within {
+  border-color: var(--color-primary);
+}
 .composer-box textarea {
   width: 100%;
   min-height: 56px;
@@ -260,8 +334,16 @@ function onKeydown(event: KeyboardEvent) {
   font-size: 13px;
   line-height: 1.6;
 }
-.composer-tools { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
-.composer-actions { margin-left: auto; display: flex; }
+.composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.composer-actions {
+  margin-left: auto;
+  display: flex;
+}
 .send-btn {
   width: 28px;
   height: 28px;
@@ -272,8 +354,17 @@ function onKeydown(event: KeyboardEvent) {
   background: var(--color-primary);
   color: #fff;
 }
-.send-btn:hover { background: var(--color-primary-dark); }
-.send-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.stop-btn { background: #ef4444; }
-.stop-btn:hover { background: #dc2626; }
+.send-btn:hover {
+  background: var(--color-primary-dark);
+}
+.send-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.stop-btn {
+  background: #ef4444;
+}
+.stop-btn:hover {
+  background: #dc2626;
+}
 </style>

@@ -31,7 +31,10 @@ export default defineBackground(() => {
   }
 
   /** SSE 流：读取 data: 行，逐条转成 StreamEvent 推给页面。 */
-  async function streamChat(req: Extract<RuntimeRequest, { kind: 'chat' }>, port: Browser.runtime.Port): Promise<void> {
+  async function streamChat(
+    req: Extract<RuntimeRequest, { kind: 'chat' }>,
+    port: Browser.runtime.Port,
+  ): Promise<void> {
     const token = await getApiToken();
     let resp: Response;
     try {
@@ -49,12 +52,20 @@ export default defineBackground(() => {
         }),
       });
     } catch (e) {
-      port.postMessage({ type: 'error', code: 'MODEL_UNAVAILABLE', message: (e as Error).message } satisfies StreamEvent);
+      port.postMessage({
+        type: 'error',
+        code: 'MODEL_UNAVAILABLE',
+        message: (e as Error).message,
+      } satisfies StreamEvent);
       port.disconnect();
       return;
     }
     if (!resp.ok || !resp.body) {
-      port.postMessage({ type: 'error', code: 'MODEL_UNAVAILABLE', message: `HTTP ${resp.status}` } satisfies StreamEvent);
+      port.postMessage({
+        type: 'error',
+        code: 'MODEL_UNAVAILABLE',
+        message: `HTTP ${resp.status}`,
+      } satisfies StreamEvent);
       port.disconnect();
       return;
     }
@@ -97,33 +108,56 @@ export default defineBackground(() => {
 
     if (msg.kind === 'api') {
       return request(msg.method, msg.path, msg.body)
-        .then((data) => ({ ok: true, data } satisfies RuntimeResponse))
-        .catch((e) => ({
-          ok: false,
-          error: (e.apiError ?? { code: 'INTERNAL_ERROR', message: (e as Error).message }) as ApiError,
-        } satisfies RuntimeResponse));
+        .then((data) => ({ ok: true, data }) satisfies RuntimeResponse)
+        .catch(
+          (e) =>
+            ({
+              ok: false,
+              error: (e.apiError ?? {
+                code: 'INTERNAL_ERROR',
+                message: (e as Error).message,
+              }) as ApiError,
+            }) satisfies RuntimeResponse,
+        );
     }
 
     if (msg.kind === 'stop') {
       return request('POST', '/chat/stop', { session_id: msg.sessionId })
-        .then((data) => ({ ok: true, data } satisfies RuntimeResponse))
-        .catch((e) => ({
-          ok: false,
-          error: { code: 'INTERNAL_ERROR', message: (e as Error).message } as ApiError,
-        } satisfies RuntimeResponse));
+        .then((data) => ({ ok: true, data }) satisfies RuntimeResponse)
+        .catch(
+          (e) =>
+            ({
+              ok: false,
+              error: { code: 'INTERNAL_ERROR', message: (e as Error).message } as ApiError,
+            }) satisfies RuntimeResponse,
+        );
     }
 
     if (msg.kind === 'capture') {
       // 截图取字/翻译由快捷键触发，通知当前活动标签页注入截图 UI。
-      return browser.tabs.query({ active: true, currentWindow: true })
-        .then(([tab]) => tab?.id == null
-          ? ({ ok: false, error: { code: 'NO_TAB', message: '无活动标签页' } } satisfies RuntimeResponse)
-          : browser.tabs.sendMessage(tab.id, { type: 'start-capture', mode: msg.mode })
-              .then(() => ({ ok: true } satisfies RuntimeResponse))
-              .catch((e) => ({ ok: false, error: { code: 'INJECT_FAILED', message: (e as Error).message } } satisfies RuntimeResponse)));
+      return browser.tabs.query({ active: true, currentWindow: true }).then(([tab]) =>
+        tab?.id == null
+          ? ({
+              ok: false,
+              error: { code: 'NO_TAB', message: '无活动标签页' },
+            } satisfies RuntimeResponse)
+          : browser.tabs
+              .sendMessage(tab.id, { type: 'start-capture', mode: msg.mode })
+              .then(() => ({ ok: true }) satisfies RuntimeResponse)
+              .catch(
+                (e) =>
+                  ({
+                    ok: false,
+                    error: { code: 'INJECT_FAILED', message: (e as Error).message },
+                  }) satisfies RuntimeResponse,
+              ),
+      );
     }
 
-    return Promise.resolve({ ok: false, error: { code: 'UNKNOWN_MESSAGE', message: '未知消息' } } satisfies RuntimeResponse);
+    return Promise.resolve({
+      ok: false,
+      error: { code: 'UNKNOWN_MESSAGE', message: '未知消息' },
+    } satisfies RuntimeResponse);
   });
 
   browser.runtime.onConnect.addListener((port) => {
@@ -144,10 +178,12 @@ export default defineBackground(() => {
     if (command === 'capture_ocr' || command === 'capture_translate') {
       void browser.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
         if (tab?.id != null) {
-          void browser.tabs.sendMessage(tab.id, {
-            type: 'start-capture',
-            mode: command === 'capture_ocr' ? 'ocr' : 'translate',
-          }).catch(() => undefined);
+          void browser.tabs
+            .sendMessage(tab.id, {
+              type: 'start-capture',
+              mode: command === 'capture_ocr' ? 'ocr' : 'translate',
+            })
+            .catch(() => undefined);
         }
       });
     } else if (command === 'control_browser') {

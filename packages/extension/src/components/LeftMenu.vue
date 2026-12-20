@@ -6,7 +6,11 @@ export type MenuAction = 'new' | 'history' | 'ocr' | 'translate' | 'browser' | '
 
 const emit = defineEmits<{ (e: 'action', action: MenuAction): void }>();
 
-const items: { action: MenuAction; icon: 'new' | 'history' | 'ocr' | 'translate' | 'browser' | 'upload'; label: string }[] = [
+const items: {
+  action: MenuAction;
+  icon: 'new' | 'history' | 'ocr' | 'translate' | 'browser' | 'upload';
+  label: string;
+}[] = [
   { action: 'new', icon: 'new', label: '新增会话任务' },
   { action: 'history', icon: 'history', label: '会话历史记录' },
   { action: 'ocr', icon: 'ocr', label: '截图提取文字' },
@@ -56,10 +60,15 @@ function onAction(action: MenuAction) {
   border-radius: 50%;
   color: #8a97a6;
 }
-.menu-item:hover { background: #f1f4f6; color: var(--color-text); }
+.menu-item:hover {
+  background: #f1f4f6;
+  color: var(--color-text);
+}
 .menu-item.active {
   background: var(--color-primary-soft);
   color: var(--color-primary);
 }
-.menu-item.active:hover { color: var(--color-primary); }
+.menu-item.active:hover {
+  color: var(--color-primary);
+}
 </style>

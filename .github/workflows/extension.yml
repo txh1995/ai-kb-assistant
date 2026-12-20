@@ -2,9 +2,9 @@ name: extension
 
 on:
   push:
-    paths: ["packages/extension/**", "packages/shared/**"]
+    paths: ['packages/extension/**', 'packages/shared/**']
   pull_request:
-    paths: ["packages/extension/**", "packages/shared/**"]
+    paths: ['packages/extension/**', 'packages/shared/**']
 
 jobs:
   build:
@@ -17,4 +17,6 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm lint
       - run: pnpm --filter @ai-kb-assistant/extension build
