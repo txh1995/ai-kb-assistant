@@ -15,7 +15,17 @@ export const DEFAULT_SETTINGS: Settings = {
     ],
     wordSelectionAssistant: true,
   },
-  model: { model: 'deepseek-chat', reasoningLevel: '标准推理' },
+  model: {
+    model: 'deepseek-chat',
+    reasoningLevel: '标准推理',
+    configs: [
+      {
+        id: 'model-default',
+        model: 'deepseek-chat',
+        reasoningLevel: '标准推理',
+      },
+    ],
+  },
   shortcuts: [
     { action: 'capture_ocr', binding: 'Alt+Shift+S' },
     { action: 'capture_translate', binding: 'Alt+Shift+T' },
@@ -32,11 +42,33 @@ export async function getSettings(): Promise<Settings> {
   const raw = stored[KEY] as Partial<Settings> | undefined;
   if (!raw) return structuredClone(DEFAULT_SETTINGS);
   // 浅合并 + 分区合并，保证新增字段有默认值
+  const modelConfigs =
+    raw.model?.configs?.length
+      ? raw.model.configs
+      : [
+          {
+            id: 'model-default',
+            model: raw.model?.model ?? DEFAULT_SETTINGS.model.model,
+            reasoningLevel: raw.model?.reasoningLevel ?? DEFAULT_SETTINGS.model.reasoningLevel,
+          },
+        ];
+  const activeModelConfig =
+    modelConfigs.find(
+      (item) =>
+        item.model === raw.model?.model && item.reasoningLevel === raw.model?.reasoningLevel,
+    ) ?? modelConfigs[0];
+
   return {
     ...DEFAULT_SETTINGS,
     ...raw,
     general: { ...DEFAULT_SETTINGS.general, ...(raw.general ?? {}) },
-    model: { ...DEFAULT_SETTINGS.model, ...(raw.model ?? {}) },
+    model: {
+      ...DEFAULT_SETTINGS.model,
+      ...(raw.model ?? {}),
+      configs: modelConfigs,
+      model: activeModelConfig?.model ?? DEFAULT_SETTINGS.model.model,
+      reasoningLevel: activeModelConfig?.reasoningLevel ?? DEFAULT_SETTINGS.model.reasoningLevel,
+    },
     shortcuts: raw.shortcuts?.length ? raw.shortcuts : DEFAULT_SETTINGS.shortcuts,
     apiToken: raw.apiToken || DEFAULT_SETTINGS.apiToken,
   };

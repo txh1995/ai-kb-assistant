@@ -6,10 +6,10 @@ import MessageBubble from '../../components/MessageBubble.vue';
 import ModeToggle from '../../components/ModeToggle.vue';
 import HistoryList from '../../components/HistoryList.vue';
 import AppIcon from '../../components/AppIcon.vue';
+import OptionsPage from '../options/OptionsPage.vue';
 import { api } from '../../lib/api';
 import { callBackground, streamChat } from '../../lib/messaging';
 import { getSettings } from '../../lib/storage';
-import { browser } from 'wxt/browser';
 import type { Message, StreamEvent, Session } from '@ai-kb-assistant/shared';
 
 const messages = ref<Message[]>([]);
@@ -17,7 +17,7 @@ const input = ref('');
 const deepThinking = ref(false);
 const webSearch = ref(false);
 const streaming = ref(false);
-const view = ref<'chat' | 'history'>('chat');
+const view = ref<'chat' | 'history' | 'settings'>('chat');
 const activeMenu = ref<MenuAction>('new');
 const currentSession = ref<Session | null>(null);
 const error = ref('');
@@ -30,8 +30,14 @@ let disconnect: (() => void) | null = null;
 const WELCOME =
   '你好，我是 DeepSeek Assistant。我可以总结当前网页、提取截图文字、翻译截图内容，并协助完成浏览器任务。有什么可以帮你？';
 
-function openOptionsPage() {
-  void browser.tabs.create({ url: browser.runtime.getURL('/options.html') });
+function openSettings() {
+  disconnect?.();
+  streaming.value = false;
+  messages.value.forEach((m) => {
+    if (m.status === 'streaming') m.status = 'stopped';
+  });
+  activeMenu.value = 'new';
+  view.value = 'settings';
 }
 
 async function startCapture(mode: 'ocr' | 'translate') {
@@ -235,12 +241,16 @@ function onKeydown(event: KeyboardEvent) {
 
 <template>
   <div class="sidepanel">
-    <AppHeader @open-settings="openOptionsPage" />
-    <div class="body">
-      <LeftMenu :active="activeMenu" @action="onMenu" />
-      <div class="content">
-        <HistoryList v-if="view === 'history'" @select="openHistorySession" />
-        <template v-else>
+    <template v-if="view === 'settings'">
+      <OptionsPage embedded @back="view = 'chat'" />
+    </template>
+    <template v-else>
+      <AppHeader @open-settings="openSettings" />
+      <div class="body">
+        <LeftMenu :active="activeMenu" @action="onMenu" />
+        <div class="content">
+          <HistoryList v-if="view === 'history'" @select="openHistorySession" />
+          <template v-else>
           <div ref="chatArea" class="chat-area">
             <template v-if="!messages.length">
               <div class="welcome">
@@ -293,9 +303,10 @@ function onKeydown(event: KeyboardEvent) {
               </div>
             </div>
           </div>
-        </template>
+          </template>
+        </div>
       </div>
-    </div>
+    </template>
 
     <div v-if="ocrLoading" class="capture-hint">请在页面上拖拽选择要识别的区域…</div>
 

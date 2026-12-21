@@ -1,23 +1,26 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import AppIcon from '../../components/AppIcon.vue';
 import { api } from '../../lib/api';
 import { getSettings, saveSettings, resetSettings } from '../../lib/storage';
 import { applyTheme } from '../../lib/theme';
-import type { Settings, BillingSummary, ProviderConfig } from '@ai-kb-assistant/shared';
+import type { Settings, BillingSummary, ProviderConfig, ModelConfig } from '@ai-kb-assistant/shared';
 
 type Section = 'general' | 'model' | 'billing' | 'shortcuts' | 'about';
 const sections: {
   key: Section;
   label: string;
-  icon: 'settings' | 'model' | 'browser' | 'ocr' | 'at';
+  icon: 'settings' | 'model' | 'bill' | 'target' | 'info';
 }[] = [
   { key: 'general', label: '通用设置', icon: 'settings' },
   { key: 'model', label: '模型设置', icon: 'model' },
-  { key: 'billing', label: '账单', icon: 'browser' },
-  { key: 'shortcuts', label: '快捷键', icon: 'ocr' },
-  { key: 'about', label: '关于', icon: 'at' },
+  { key: 'billing', label: '账单', icon: 'bill' },
+  { key: 'shortcuts', label: '快捷键', icon: 'target' },
+  { key: 'about', label: '关于', icon: 'info' },
 ];
+
+const props = defineProps<{ embedded?: boolean }>();
+const emit = defineEmits<{ (e: 'back'): void }>();
 
 const active = ref<Section>('general');
 const settings = ref<Settings | null>(null);
@@ -25,14 +28,36 @@ const billing = ref<BillingSummary | null>(null);
 const showKey = ref(false);
 const saved = ref(false);
 const capturing = ref<string | null>(null);
+const selectedProviderId = ref('');
+const selectedModelConfigId = ref('');
+
+type ModelField = 'model' | 'reasoningLevel';
+const openModelSelect = ref<{ id: string; field: ModelField } | null>(null);
+const reasoningOptions = ['标准推理', '深度推理'];
+const modelOptions = computed(() => {
+  const values = settings.value?.model.configs.map((item) => item.model) ?? [];
+  return Array.from(new Set(['DeepSeek-', 'deepseek-chat', 'deepseek-reasoner', ...values]));
+});
 
 onMounted(async () => {
   settings.value = await getSettings();
+  selectedProviderId.value = settings.value.general.providers[0]?.id ?? '';
+  const currentModel = settings.value.model;
+  selectedModelConfigId.value =
+    currentModel.configs.find(
+      (item) =>
+        item.model === currentModel.model && item.reasoningLevel === currentModel.reasoningLevel,
+    )?.id ?? currentModel.configs[0]?.id ?? '';
   try {
     billing.value = await api.billing();
   } catch {
     billing.value = null;
   }
+  document.addEventListener('click', handleDocumentClick);
+});
+
+onUnmounted(() => {
+  document.removeEventListener('click', handleDocumentClick);
 });
 
 async function save() {
@@ -59,11 +84,81 @@ function addProvider() {
     apiKeyMasked: '',
   };
   settings.value.general.providers.push(p);
+  selectedProviderId.value = p.id;
+  showKey.value = false;
 }
 
-function removeProvider(id: string) {
+/** 删除当前选中的接入表单；至少保留一个 */
+function removeProvider() {
+  if (
+    !settings.value ||
+    !selectedProviderId.value ||
+    settings.value.general.providers.length <= 1
+  ) {
+    return;
+  }
+  settings.value.general.providers = settings.value.general.providers.filter(
+    (p) => p.id !== selectedProviderId.value,
+  );
+  selectedProviderId.value = settings.value.general.providers[0]?.id ?? '';
+}
+
+/** 当前编辑的模型配置同步到主页面实际使用的模型字段 */
+function activateModelConfig(config: ModelConfig) {
   if (!settings.value) return;
-  settings.value.general.providers = settings.value.general.providers.filter((p) => p.id !== id);
+  selectedModelConfigId.value = config.id;
+  settings.value.model.model = config.model;
+  settings.value.model.reasoningLevel = config.reasoningLevel;
+}
+
+/** 新增一整块模型配置表单 */
+function addModelConfig() {
+  if (!settings.value) return;
+  const config: ModelConfig = {
+    id: crypto.randomUUID(),
+    model: 'DeepSeek-',
+    reasoningLevel: '标准推理',
+  };
+  settings.value.model.configs.push(config);
+  activateModelConfig(config);
+}
+
+/** 删除当前选中的模型配置表单；至少保留一个 */
+function removeModelConfig() {
+  if (
+    !settings.value ||
+    !selectedModelConfigId.value ||
+    settings.value.model.configs.length <= 1
+  ) {
+    return;
+  }
+  const configs = settings.value.model.configs;
+  const index = configs.findIndex((item) => item.id === selectedModelConfigId.value);
+  if (index < 0) return;
+  configs.splice(index, 1);
+  const next = configs[Math.min(index, configs.length - 1)];
+  if (next) activateModelConfig(next);
+}
+
+function isModelSelectOpen(config: ModelConfig, field: ModelField): boolean {
+  return openModelSelect.value?.id === config.id && openModelSelect.value.field === field;
+}
+
+function toggleModelSelect(config: ModelConfig, field: ModelField) {
+  activateModelConfig(config);
+  openModelSelect.value = isModelSelectOpen(config, field) ? null : { id: config.id, field };
+}
+
+function pickModelOption(config: ModelConfig, field: ModelField, option: string) {
+  config[field] = option;
+  openModelSelect.value = null;
+  activateModelConfig(config);
+}
+
+function handleDocumentClick(event: MouseEvent) {
+  const target = event.target;
+  if (target instanceof Element && target.closest('.select-wrap')) return;
+  openModelSelect.value = null;
 }
 
 function startCapture(action: string) {
@@ -92,7 +187,9 @@ function formatKey(e: KeyboardEvent): string {
 }
 
 function closePage() {
-  window.close();
+  // 嵌入侧边栏时由父组件切回主视图；独立 options 标签页则关闭自己
+  if (props.embedded) emit('back');
+  else window.close();
 }
 
 const shortcutLabels: Record<string, string> = {
@@ -103,10 +200,15 @@ const shortcutLabels: Record<string, string> = {
 </script>
 
 <template>
-  <div class="options-page">
+  <div class="options-page" :class="{ embedded: props.embedded }">
     <header class="brand-bar">
-      <button class="icon-btn" title="返回" @click="closePage"><AppIcon name="back" /></button>
-      <span class="brand">DeepSeek Assistant</span>
+      <div class="brand-group">
+        <span class="brand-logo"><AppIcon name="ai" :size="14" /></span>
+        <span class="brand">DeepSeek Assistant</span>
+      </div>
+      <button class="icon-btn back-btn" title="返回主页面" @click="closePage">
+        <AppIcon name="back" :size="18" />
+      </button>
     </header>
     <div v-if="!settings" class="loading">加载中…</div>
     <div v-else class="layout">
@@ -125,81 +227,91 @@ const shortcutLabels: Record<string, string> = {
       <main class="panel">
         <!-- 通用设置 -->
         <template v-if="active === 'general'">
-          <h2>通用设置</h2>
-          <section class="card">
-            <div class="card-head">
-              <h3>API 接入</h3>
-              <button class="icon-btn" title="新增接入" @click="addProvider">
-                <AppIcon name="plus" :size="16" />
-              </button>
-            </div>
-            <p class="hint">支持本地 Ollama 与官方 DeepSeek API 双模式，可在对话时切换。</p>
+          <section class="card settings-card">
+            <h2 class="section-title">通用设置</h2>
 
-            <div v-for="p in settings.general.providers" :key="p.id" class="provider">
-              <div class="provider-head">
-                <span class="badge" :class="p.type">{{
-                  p.type === 'local' ? '本地模型' : '官方 API'
-                }}</span>
-                <button class="icon-btn" title="移除" @click="removeProvider(p.id)">×</button>
-              </div>
-              <label
-                >提供方
-                <input
-                  :value="p.name"
-                  @input="p.name = ($event.target as HTMLInputElement).value"
-                />
-              </label>
-              <label
-                >API 地址
-                <input
-                  :value="p.baseUrl"
-                  @input="p.baseUrl = ($event.target as HTMLInputElement).value"
-                />
-              </label>
-              <label v-if="p.type === 'official'">
-                API Key
-                <div class="key-row">
-                  <input
-                    :type="showKey ? 'text' : 'password'"
-                    :value="p.apiKeyMasked"
-                    placeholder="密钥仅保存在本地后端，前端只显示掩码"
-                    @input="p.apiKeyMasked = ($event.target as HTMLInputElement).value"
-                  />
+            <!-- API 接入 -->
+            <div class="block">
+              <div class="block-head">
+                <h3>API 接入</h3>
+                <div class="head-actions">
+                  <button class="add-provider" title="新增接入" @click="addProvider">
+                    <AppIcon name="plus" :size="14" />
+                  </button>
                   <button
-                    class="icon-btn"
-                    :title="showKey ? '隐藏' : '显示'"
-                    @click="showKey = !showKey"
+                    v-if="settings.general.providers.length > 1"
+                    class="delete-provider"
+                    title="删除选中的接入"
+                    :disabled="!selectedProviderId"
+                    @click="removeProvider"
                   >
-                    👁
+                    <AppIcon name="minus" :size="14" />
                   </button>
                 </div>
-              </label>
-              <label
-                >模型
-                <input
-                  :value="p.model"
-                  @input="p.model = ($event.target as HTMLInputElement).value"
-                />
+              </div>
+
+              <!-- 每个接入是一个完整表单块：点击选中，删除按钮作用于选中块 -->
+              <div
+                v-for="p in settings.general.providers"
+                :key="p.id"
+                class="provider-form"
+                :class="{ selected: selectedProviderId === p.id }"
+                @click="selectedProviderId = p.id"
+              >
+                <div class="form-row">
+                  <span class="inline-label">提供方</span>
+                  <input v-model="p.name" aria-label="提供方" placeholder="输入提供方名称" />
+                </div>
+
+                <div class="form-row">
+                  <AppIcon name="lock" :size="14" />
+                  <input
+                    v-model="p.apiKeyMasked"
+                    :type="showKey ? 'text' : 'password'"
+                    aria-label="API Key"
+                    placeholder="输入 API Key"
+                    autocomplete="off"
+                  />
+                  <button
+                    class="icon-btn row-icon-btn"
+                    :title="showKey ? '隐藏密钥' : '显示密钥'"
+                    @click="showKey = !showKey"
+                  >
+                    <AppIcon :name="showKey ? 'eye-off' : 'eye'" :size="15" />
+                  </button>
+                </div>
+
+                <div class="form-row">
+                  <AppIcon name="link" :size="14" />
+                  <input v-model="p.baseUrl" aria-label="基础路径" placeholder="输入 API 基础路径" />
+                </div>
+              </div>
+
+              <p class="hint">密钥仅保存在本地浏览器，不会上传至第三方服务</p>
+            </div>
+
+            <!-- 功能开关 -->
+            <div class="block switch-block">
+              <h3>功能开关</h3>
+              <label class="switch-row">
+                <span class="switch-label">
+                  <strong>划词辅助助手</strong>
+                  <small>选中文本后弹出快捷操作菜单</small>
+                </span>
+                <input type="checkbox" v-model="settings.general.wordSelectionAssistant" />
               </label>
             </div>
           </section>
 
-          <section class="card">
-            <h3>功能开关</h3>
-            <label class="switch-row">
-              <span>划词助手<small>选中文本后出现快捷操作菜单</small></span>
-              <input type="checkbox" v-model="settings.general.wordSelectionAssistant" />
-            </label>
-          </section>
-
-          <section class="card">
+          <section class="card token-card">
             <h3>本地接入令牌</h3>
-            <label
-              >API Token
+            <label class="token-label">
+              <span>API Token</span>
               <input
                 v-model="settings.apiToken"
                 type="password"
                 placeholder="与本地后端 .env 中 API_TOKEN 一致"
+                autocomplete="off"
               />
             </label>
             <p class="hint">用于校验 X-API-Token，防止本机其它网页误触本地接口。</p>
@@ -208,21 +320,107 @@ const shortcutLabels: Record<string, string> = {
 
         <!-- 模型设置 -->
         <template v-else-if="active === 'model'">
-          <h2>模型设置</h2>
-          <section class="card">
-            <h3>模型配置</h3>
-            <label
-              >默认模型
-              <input v-model="settings.model.model" />
-            </label>
-            <label
-              >推理档位
-              <select v-model="settings.model.reasoningLevel">
-                <option>标准推理</option>
-                <option>深度推理</option>
-              </select>
-            </label>
-            <p class="hint">不同模型在速度和效果上有所差异，请按需使用哦。</p>
+          <section class="card model-settings-card">
+            <h2 class="model-card-title">模型设置</h2>
+
+            <div class="model-config-head">
+              <h3>模型配置</h3>
+              <div class="head-actions">
+                <button class="add-model" title="新增模型配置" @click="addModelConfig">
+                  <AppIcon name="plus" :size="14" />
+                </button>
+                <button
+                  v-if="settings.model.configs.length > 1"
+                  class="delete-provider delete-model"
+                  title="删除选中的模型配置"
+                  :disabled="!selectedModelConfigId"
+                  @click="removeModelConfig"
+                >
+                  <AppIcon name="minus" :size="14" />
+                </button>
+              </div>
+            </div>
+
+            <div
+              v-for="config in settings.model.configs"
+              :key="config.id"
+              class="model-form"
+              :class="{ selected: selectedModelConfigId === config.id }"
+              @click="activateModelConfig(config)"
+            >
+              <div class="model-row">
+                <span class="model-row-label">模型</span>
+                <div class="select-wrap">
+                  <button
+                    type="button"
+                    class="model-value select-trigger"
+                    :aria-expanded="isModelSelectOpen(config, 'model')"
+                    @click="toggleModelSelect(config, 'model')"
+                  >
+                    {{ config.model }}
+                  </button>
+                  <span
+                    class="row-select-icon"
+                    :class="{ open: isModelSelectOpen(config, 'model') }"
+                  >
+                    <AppIcon name="chevron" :size="12" />
+                  </span>
+                  <div v-if="isModelSelectOpen(config, 'model')" class="select-menu" role="listbox">
+                    <button
+                      v-for="option in modelOptions"
+                      :key="option"
+                      type="button"
+                      class="select-option"
+                      :class="{ active: config.model === option }"
+                      role="option"
+                      :aria-selected="config.model === option"
+                      @click="pickModelOption(config, 'model', option)"
+                    >
+                      {{ option }}
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div class="model-row">
+                <span class="model-row-label">推理</span>
+                <div class="select-wrap">
+                  <button
+                    type="button"
+                    class="model-value select-trigger"
+                    :aria-expanded="isModelSelectOpen(config, 'reasoningLevel')"
+                    @click="toggleModelSelect(config, 'reasoningLevel')"
+                  >
+                    {{ config.reasoningLevel }}
+                  </button>
+                  <span
+                    class="row-select-icon"
+                    :class="{ open: isModelSelectOpen(config, 'reasoningLevel') }"
+                  >
+                    <AppIcon name="chevron" :size="12" />
+                  </span>
+                  <div
+                    v-if="isModelSelectOpen(config, 'reasoningLevel')"
+                    class="select-menu"
+                    role="listbox"
+                  >
+                    <button
+                      v-for="option in reasoningOptions"
+                      :key="option"
+                      type="button"
+                      class="select-option"
+                      :class="{ active: config.reasoningLevel === option }"
+                      role="option"
+                      :aria-selected="config.reasoningLevel === option"
+                      @click="pickModelOption(config, 'reasoningLevel', option)"
+                    >
+                      {{ option }}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <p class="hint model-hint">不同模型在速度和效果上有所差异，请按需使用哦。</p>
           </section>
         </template>
 
@@ -303,22 +501,88 @@ const shortcutLabels: Record<string, string> = {
   min-height: 100vh;
   background: var(--color-bg);
 }
+/* 嵌入侧边栏：铺满可用高度，内部各自滚动，不依赖 100vh */
+.options-page.embedded {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
 .brand-bar {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: var(--sp-sm);
   height: 48px;
   padding: 0 var(--sp-lg);
   background: var(--color-surface);
   border-bottom: 1px solid var(--color-border);
+  flex-shrink: 0;
+}
+.brand-group {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+  min-width: 0;
+}
+.brand-logo {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: var(--color-primary);
+  color: #fff;
+  flex-shrink: 0;
 }
 .brand {
   font-weight: 700;
   color: var(--color-primary-dark);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.back-btn {
+  flex-shrink: 0;
 }
 .layout {
   display: flex;
   min-height: calc(100vh - 48px);
+}
+/* 侧边栏宽度有限：收紧侧导航与内容内边距，面板内部滚动 */
+.options-page.embedded .layout {
+  flex: 1;
+  min-height: 0;
+}
+.options-page.embedded .side-nav {
+  width: 96px;
+  padding: var(--sp-sm) var(--sp-xs);
+}
+.options-page.embedded .side-nav button {
+  gap: 6px;
+  padding: 8px 6px;
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+.options-page.embedded .panel {
+  display: flex;
+  flex-direction: column;
+  padding: var(--sp-md);
+  min-width: 0;
+  overflow-y: auto;
+}
+.options-page.embedded .panel > :not(.panel-footer) {
+  flex-shrink: 0;
+}
+.options-page.embedded .panel-footer {
+  position: sticky;
+  bottom: calc(-1 * var(--sp-md));
+  margin: auto calc(-1 * var(--sp-md)) calc(-1 * var(--sp-md));
+  padding: var(--sp-sm) var(--sp-md);
+  background: var(--color-bg);
+  box-shadow: 0 -3px 10px rgba(17, 24, 39, 0.04);
+  z-index: 1;
 }
 .side-nav {
   width: 180px;
@@ -357,22 +621,327 @@ const shortcutLabels: Record<string, string> = {
 .panel .card {
   margin-bottom: var(--sp-lg);
 }
-.card-head {
+.section-title {
+  color: var(--color-text);
+  margin: 0 0 var(--sp-md);
+  font-size: var(--fs-h2);
+  font-weight: 700;
+}
+
+/* ---- 模型设置 ---- */
+.model-settings-card {
+  padding: var(--sp-md);
+  min-height: 360px;
+}
+.model-card-title {
+  margin: 0 0 var(--sp-md);
+  color: var(--color-text);
+  font-size: var(--fs-h2);
+  font-weight: 700;
+}
+.model-config-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--sp-sm);
+  margin-bottom: 10px;
 }
-.card h3 {
-  margin: 0 0 var(--sp-md);
+.model-config-head h3 {
+  margin: 0;
   font-size: var(--fs-body);
+  font-weight: 600;
 }
-.hint {
+.add-model {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-primary);
+  color: #fff;
+  flex-shrink: 0;
+}
+.add-model:hover {
+  background: var(--color-primary-dark);
+}
+.add-model svg {
+  display: block;
+  margin: auto;
+}
+.model-form {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+.model-form + .model-form {
+  margin-top: 10px;
+}
+.model-form:hover {
+  border-color: var(--color-primary-soft);
+}
+.model-form.selected {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 1px var(--color-primary-soft);
+}
+.model-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+  min-height: 34px;
+  padding: 0 10px;
+  transition: background 0.15s;
+}
+.model-row:hover,
+.model-row:focus-within {
+  background: var(--color-surface-alt);
+}
+.model-row + .model-row {
+  border-top: 1px solid var(--color-border);
+}
+.model-row:first-child {
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+}
+.model-row:last-child {
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+}
+.model-row-label {
+  width: 42px;
+  flex-shrink: 0;
   color: var(--color-muted);
   font-size: var(--fs-small);
 }
+.model-value {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 4px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--fs-body);
+  text-align: right;
+}
+.model-value:focus {
+  border: none;
+}
+.select-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+button.model-value {
+  width: 100%;
+  cursor: pointer;
+}
+.select-trigger:hover {
+  color: var(--color-primary);
+}
+.row-select-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-border);
+  border-radius: 3px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  pointer-events: none;
+  transition:
+    border-color 0.15s,
+    background 0.15s,
+    color 0.15s;
+}
+.row-select-icon svg {
+  transition: transform 0.18s ease;
+}
+.row-select-icon.open,
+.model-row:focus-within .row-select-icon {
+  border-color: var(--color-primary);
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+}
+.row-select-icon.open svg,
+.model-row:focus-within .row-select-icon svg {
+  transform: rotate(180deg);
+}
+.select-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 5;
+  min-width: 100%;
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  box-shadow: 0 8px 20px rgba(17, 24, 39, 0.12);
+}
+.select-option {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--fs-body);
+  text-align: right;
+  white-space: nowrap;
+}
+.select-option:hover,
+.select-option.active {
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+}
+.select-option.active {
+  font-weight: 600;
+}
+.model-hint {
+  margin-top: 10px;
+}
+
+/* ---- API 接入卡片（行式：标签 + 控件） ---- */
+/* 标题与新增按钮同一行：标题靠左，按钮靠右 */
+.block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-sm);
+  margin-bottom: var(--sp-md);
+}
+.card h3 {
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+  flex-shrink: 0;
+}
+.add-provider,
+.delete-provider {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  color: #fff;
+  flex-shrink: 0;
+}
+.add-provider svg,
+.delete-provider svg {
+  display: block;
+  margin: auto;
+}
+.add-provider {
+  background: var(--color-primary);
+}
+.add-provider:hover {
+  background: var(--color-primary-dark);
+}
+.delete-provider {
+  background: var(--color-danger);
+}
+.delete-provider:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+.delete-provider:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 一个卡片包住全部内容，块之间用细分隔线 */
+.settings-card {
+  padding: var(--sp-md) var(--sp-lg) var(--sp-lg);
+}
+.block + .block {
+  margin-top: var(--sp-md);
+  padding-top: var(--sp-md);
+  border-top: 1px solid var(--color-border);
+}
+/* 一个接入 = 一个带边框的表单父元素，内部三行紧贴无间隔 */
+.provider-form {
+  position: relative;
+  margin-bottom: var(--sp-md);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+.provider-form:focus-within {
+  border-color: var(--color-primary);
+}
+.form-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+  min-height: 34px;
+  padding: 0 10px;
+  color: var(--color-muted);
+}
+.form-row + .form-row {
+  border-top: 1px solid var(--color-border);
+}
+.inline-label {
+  width: 56px;
+  flex-shrink: 0;
+  font-size: var(--fs-small);
+  color: var(--color-muted);
+}
+.form-row input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--fs-body);
+}
+.form-row input::placeholder {
+  color: var(--color-muted);
+}
+.row-icon-btn {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+}
+.provider-form {
+  cursor: pointer;
+}
+.provider-form.selected {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 1px var(--color-primary-soft);
+}
+
+.hint {
+  margin: var(--sp-sm) 0 0;
+  color: var(--color-muted);
+  font-size: var(--fs-small);
+  line-height: 1.6;
+}
+
 label {
   display: block;
-  margin-bottom: var(--sp-md);
   font-size: var(--fs-small);
   color: var(--color-text);
 }
@@ -393,43 +962,67 @@ label input:focus,
 label select:focus {
   border-color: var(--color-primary);
 }
-.key-row {
-  display: flex;
-  gap: var(--sp-sm);
-  align-items: center;
-}
-.key-row input {
-  flex: 1;
-}
-.provider {
-  padding: var(--sp-md);
+
+/* ---- 功能开关 ---- */
+.switch-card h3 {
   margin-bottom: var(--sp-md);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-}
-.provider-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-.badge {
-  font-size: var(--fs-small);
-  padding: 2px 8px;
-  border-radius: 10px;
-  background: var(--color-surface-alt);
-}
-.badge.local {
-  color: var(--color-primary);
-  background: var(--color-primary-soft);
 }
 .switch-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: var(--sp-md);
 }
-.switch-row small {
+.switch-label strong {
+  display: block;
+  font-size: var(--fs-body);
+  font-weight: 500;
+}
+.switch-label small {
+  display: block;
+  margin-top: 2px;
+  color: var(--color-muted);
+  font-size: var(--fs-small);
+}
+.switch-row input[type='checkbox'] {
+  appearance: none;
+  flex-shrink: 0;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border-radius: 10px;
+  background: var(--color-border);
+  position: relative;
+  cursor: pointer;
+  transition: background 0.18s;
+}
+.switch-row input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition: transform 0.18s;
+}
+.switch-row input[type='checkbox']:checked {
+  background: var(--color-primary);
+}
+.switch-row input[type='checkbox']:checked::after {
+  transform: translateX(14px);
+}
+
+/* ---- 本地令牌 ---- */
+.token-card h3 {
+  margin-bottom: var(--sp-md);
+}
+.token-label > span {
   display: block;
   color: var(--color-muted);
+  font-size: var(--fs-small);
 }
 .balance-card {
   display: flex;
@@ -513,6 +1106,13 @@ label select:focus {
   margin-top: var(--sp-xl);
   padding-top: var(--sp-lg);
   border-top: 1px solid var(--color-border);
+}
+/* 截图中的底部按钮为小尺寸胶囊 */
+.panel-footer .ghost-btn,
+.panel-footer .primary-btn {
+  padding: 5px 12px;
+  font-size: var(--fs-small);
+  border-radius: 14px;
 }
 .loading {
   padding: var(--sp-xl);

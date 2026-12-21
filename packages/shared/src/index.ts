@@ -74,9 +74,16 @@ export interface GeneralSettings {
   wordSelectionAssistant: boolean;
 }
 
+export interface ModelConfig {
+  id: string;
+  model: string;
+  reasoningLevel: string;
+}
+
 export interface ModelSettings {
   model: string;
   reasoningLevel: string;
+  configs: ModelConfig[];
 }
 
 export interface ShortcutBinding {
