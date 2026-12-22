@@ -28,6 +28,7 @@ const billing = ref<BillingSummary | null>(null);
 const showKey = ref(false);
 const saved = ref(false);
 const capturing = ref<string | null>(null);
+let captureHandler: ((event: KeyboardEvent) => void) | null = null;
 const selectedProviderId = ref('');
 const selectedModelConfigId = ref('');
 
@@ -58,6 +59,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   document.removeEventListener('click', handleDocumentClick);
+  cancelCapture();
 });
 
 async function save() {
@@ -161,17 +163,50 @@ function handleDocumentClick(event: MouseEvent) {
   openModelSelect.value = null;
 }
 
-function startCapture(action: string) {
+function cancelCapture() {
+  if (captureHandler) {
+    window.removeEventListener('keydown', captureHandler, true);
+    captureHandler = null;
+  }
+  capturing.value = null;
+}
+
+async function startCapture(action: string) {
+  if (capturing.value === action) {
+    cancelCapture();
+    return;
+  }
+  cancelCapture();
+  if (!settings.value) return;
   capturing.value = action;
-  const handler = (e: KeyboardEvent) => {
-    e.preventDefault();
-    if (settings.value && capturing.value) {
-      const item = settings.value.shortcuts.find((s) => s.action === capturing.value);
-      if (item) item.binding = formatKey(e);
+
+  const handler = async (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      cancelCapture();
+      return;
     }
-    capturing.value = null;
-    window.removeEventListener('keydown', handler, true);
+    if (['Control', 'Shift', 'Alt', 'Meta'].includes(event.key) || event.repeat) return;
+    event.preventDefault();
+
+    const activeAction = capturing.value;
+    if (!settings.value || !activeAction) return;
+    const item = settings.value.shortcuts.find((s) => s.action === activeAction);
+    if (!item) return;
+
+    const binding = formatKey(event);
+    const previous = item.binding;
+    const conflict = settings.value.shortcuts.find(
+      (s) => s.action !== item.action && s.binding === binding,
+    );
+    if (conflict) conflict.binding = previous;
+    item.binding = binding;
+
+    await saveSettings(settings.value);
+    cancelCapture();
   };
+
+  captureHandler = handler;
   window.addEventListener('keydown', handler, true);
 }
 
@@ -186,10 +221,25 @@ function formatKey(e: KeyboardEvent): string {
   return parts.join(' + ');
 }
 
+function formatCount(value: number | undefined): string {
+  return value === undefined ? '—' : value.toLocaleString('zh-CN');
+}
+
+function formatBinding(value: string): string {
+  return value.replace(/\+/g, ' + ');
+}
+
 function closePage() {
   // 嵌入侧边栏时由父组件切回主视图；独立 options 标签页则关闭自己
   if (props.embedded) emit('back');
   else window.close();
+}
+
+const REPOSITORY_URL = 'https://github.com/txh1995/ai-kb-assistant';
+const RELEASES_URL = `${REPOSITORY_URL}/releases`;
+
+function openReleases() {
+  window.open(RELEASES_URL, '_blank', 'noopener,noreferrer');
 }
 
 const shortcutLabels: Record<string, string> = {
@@ -204,7 +254,7 @@ const shortcutLabels: Record<string, string> = {
     <header class="brand-bar">
       <div class="brand-group">
         <span class="brand-logo"><AppIcon name="ai" :size="14" /></span>
-        <span class="brand">DeepSeek Assistant</span>
+        <span class="brand">AI Assistant</span>
       </div>
       <button class="icon-btn back-btn" title="返回主页面" @click="closePage">
         <AppIcon name="back" :size="18" />
@@ -426,68 +476,133 @@ const shortcutLabels: Record<string, string> = {
 
         <!-- 账单 -->
         <template v-else-if="active === 'billing'">
-          <h2>账单</h2>
-          <div class="balance-card">
-            <span>当前余额</span>
-            <strong>{{ billing?.available ? `¥ ${billing.balance.toFixed(2)}` : '—' }}</strong>
-            <small v-if="!billing?.available">本地模式无计费数据；切换官方 API 后显示</small>
-          </div>
-          <div class="stat-grid">
-            <div class="stat">
-              <span>当月消耗</span><strong>{{ billing?.monthTokens ?? '—' }}</strong>
+          <section class="card billing-shell">
+            <h2 class="billing-card-title">账单</h2>
+
+            <div class="balance-card">
+              <div class="balance-label">
+                <AppIcon name="bill" :size="13" />
+                <span>当前余额</span>
+              </div>
+              <strong>{{ billing?.available ? `¥ ${billing.balance.toFixed(2)}` : '—' }}</strong>
+              <small v-if="!billing?.available">本地模式无计费数据；切换官方 API 后显示</small>
             </div>
-            <div class="stat">
-              <span>今日消耗</span><strong>{{ billing?.todayTokens ?? '—' }}</strong>
+
+            <div class="stat-grid">
+              <div class="stat">
+                <div class="stat-label">
+                  <AppIcon name="calendar" :size="13" />
+                  <span>当月消耗</span>
+                </div>
+                <strong>{{ formatCount(billing?.monthTokens) }}</strong>
+              </div>
+              <div class="stat">
+                <div class="stat-label">
+                  <AppIcon name="calendar" :size="13" />
+                  <span>今日消耗</span>
+                </div>
+                <strong>{{ formatCount(billing?.todayTokens) }}</strong>
+              </div>
+              <div class="stat">
+                <div class="stat-label">
+                  <AppIcon name="coin" :size="13" />
+                  <span>今日使用金额</span>
+                </div>
+                <strong>{{
+                  billing?.available ? `¥ ${billing.todayAmount.toFixed(2)}` : '—'
+                }}</strong>
+              </div>
+              <div class="stat">
+                <div class="stat-label">
+                  <AppIcon name="coin" :size="13" />
+                  <span>本月使用金额</span>
+                </div>
+                <strong>{{
+                  billing?.available ? `¥ ${billing.monthAmount.toFixed(2)}` : '—'
+                }}</strong>
+              </div>
             </div>
-            <div class="stat">
-              <span>今日使用金额</span
-              ><strong>{{
-                billing?.available ? `¥ ${billing.todayAmount.toFixed(2)}` : '—'
-              }}</strong>
-            </div>
-            <div class="stat">
-              <span>本月使用金额</span
-              ><strong>{{
-                billing?.available ? `¥ ${billing.monthAmount.toFixed(2)}` : '—'
-              }}</strong>
-            </div>
-          </div>
+          </section>
         </template>
 
         <!-- 快捷键 -->
         <template v-else-if="active === 'shortcuts'">
-          <h2>快捷键</h2>
-          <section class="card">
-            <div v-for="s in settings.shortcuts" :key="s.action" class="shortcut-row">
-              <span>{{ shortcutLabels[s.action] ?? s.action }}</span>
-              <button
-                class="shortcut-key"
-                :class="{ capturing: capturing === s.action }"
-                @click="startCapture(s.action)"
-              >
-                {{ capturing === s.action ? '请按键…' : s.binding }}
-              </button>
+          <section class="card shortcuts-shell">
+            <h2 class="shortcuts-card-title">快捷键</h2>
+
+            <div class="shortcut-list">
+              <div v-for="s in settings.shortcuts" :key="s.action" class="shortcut-row">
+                <span class="shortcut-label">{{ shortcutLabels[s.action] ?? s.action }}</span>
+                <button
+                  class="shortcut-key"
+                  :class="{ capturing: capturing === s.action }"
+                  title="点击录入快捷键，按 Esc 取消"
+                  @click="startCapture(s.action)"
+                >
+                  {{ capturing === s.action ? '请按键…' : formatBinding(s.binding) }}
+                </button>
+              </div>
             </div>
-            <p class="hint">点击快捷键可自定义修改，按 Esc 取消录入。</p>
+
+            <p class="hint shortcut-hint">
+              {{
+                capturing
+                  ? '正在录入：请按键，按 Esc 取消；重复组合键会自动交换'
+                  : '点击快捷键可自定义修改，重复组合键会自动交换'
+              }}
+            </p>
           </section>
         </template>
 
         <!-- 关于 -->
         <template v-else>
-          <h2>关于</h2>
-          <section class="card about">
-            <div class="about-logo">AI</div>
-            <h3>DeepSeek Assistant</h3>
-            <p>基于 DeepSeek 大模型的浏览器智能助手</p>
-            <p>当前版本 v1.2.0 <button class="primary-btn" @click="undefined">检查更新</button></p>
-            <p class="muted">更新地址：https://update.deepseek.com/</p>
-            <p class="muted">开发者：DeepSeek Team</p>
-            <p class="muted">项目主页：github.com/deepseek</p>
-            <p class="muted">© 2024 DeepSeek. All rights reserved.</p>
+          <section class="card about-shell">
+            <h2 class="about-card-title">关于</h2>
+
+            <div class="about-brand">
+              <div class="about-logo"><AppIcon name="wand" :size="24" /></div>
+              <h3 class="about-product">AI Assistant</h3>
+              <p class="about-version">v1.2.0</p>
+              <p class="about-desc">
+                浏览器侧边栏 AI 助手，支持网页总结、截图取字/翻译与浏览器操控，可接入本地模型或官方 API
+              </p>
+            </div>
+
+            <div class="about-info-card">
+              <div class="about-version-row">
+                <strong>当前版本 v1.2.0</strong>
+                <button class="primary-btn" @click="openReleases">检查更新</button>
+              </div>
+              <a class="about-link" :href="RELEASES_URL" target="_blank" rel="noreferrer">
+                <AppIcon name="link" :size="12" />
+                <span>github.com/txh1995/ai-kb-assistant/releases</span>
+              </a>
+            </div>
+
+            <div class="about-info-card">
+              <div class="about-row">
+                <span>开发者</span>
+                <strong>txh</strong>
+              </div>
+              <div class="about-row">
+                <span>项目主页</span>
+                <a
+                  class="about-home"
+                  :href="REPOSITORY_URL"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <AppIcon name="link" :size="12" />
+                  <span>github.com/txh1995/ai-kb-assistant</span>
+                </a>
+              </div>
+            </div>
+
+            <p class="about-copyright">© 2026 txh. All rights reserved.</p>
           </section>
         </template>
 
-        <footer class="panel-footer">
+        <footer v-if="active === 'general' || active === 'model'" class="panel-footer">
           <button class="ghost-btn" @click="reset">恢复默认</button>
           <button class="primary-btn" @click="save">{{ saved ? '已保存' : '保存设置' }}</button>
         </footer>
@@ -556,12 +671,12 @@ const shortcutLabels: Record<string, string> = {
   min-height: 0;
 }
 .options-page.embedded .side-nav {
-  width: 96px;
+  width: 80px;
   padding: var(--sp-sm) var(--sp-xs);
 }
 .options-page.embedded .side-nav button {
-  gap: 6px;
-  padding: 8px 6px;
+  gap: 5px;
+  padding: 8px 4px;
   font-size: var(--fs-small);
   white-space: nowrap;
 }
@@ -630,7 +745,7 @@ const shortcutLabels: Record<string, string> = {
 
 /* ---- 模型设置 ---- */
 .model-settings-card {
-  padding: var(--sp-md);
+  padding: 10px;
   min-height: 360px;
 }
 .model-card-title {
@@ -872,7 +987,7 @@ button.model-value {
 
 /* 一个卡片包住全部内容，块之间用细分隔线 */
 .settings-card {
-  padding: var(--sp-md) var(--sp-lg) var(--sp-lg);
+  padding: 10px;
 }
 .block + .block {
   margin-top: var(--sp-md);
@@ -1024,80 +1139,265 @@ label select:focus {
   color: var(--color-muted);
   font-size: var(--fs-small);
 }
+/* ---- 账单 ---- */
+.billing-shell {
+  padding: 10px;
+  min-height: 440px;
+}
+.options-page.embedded .billing-shell {
+  flex: 1;
+}
+.billing-card-title {
+  margin: 0 0 12px;
+  color: var(--color-text);
+  font-size: var(--fs-h2);
+  font-weight: 600;
+}
 .balance-card {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: var(--sp-lg);
-  border-radius: var(--radius);
-  background: var(--color-primary);
-  color: #fff;
-  margin-bottom: var(--sp-lg);
+  padding: 12px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--color-primary-soft);
+  color: var(--color-text);
+}
+.balance-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--color-primary);
+  font-size: var(--fs-small);
 }
 .balance-card strong {
-  font-size: 26pt;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.3;
 }
 .balance-card small {
+  color: var(--color-primary-dark);
+  font-size: var(--fs-small);
   opacity: 0.85;
 }
 .stat-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--sp-md);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 .stat {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: var(--sp-lg);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  gap: 6px;
+  padding: 10px;
+  background: var(--color-surface-alt);
+  border-radius: var(--radius-sm);
 }
-.stat span {
+.stat-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   color: var(--color-muted);
   font-size: var(--fs-small);
+  white-space: nowrap;
+}
+.stat-label svg {
+  color: var(--color-muted);
 }
 .stat strong {
-  font-size: var(--fs-h3);
+  color: var(--color-text);
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+/* ---- 快捷键 ---- */
+.shortcuts-shell {
+  padding: 10px;
+  min-height: 440px;
+}
+.options-page.embedded .shortcuts-shell {
+  flex: 1;
+}
+.shortcuts-card-title {
+  margin: 0 0 12px;
+  color: var(--color-text);
+  font-size: var(--fs-h2);
+  font-weight: 600;
+}
+.shortcut-list {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  overflow: hidden;
 }
 .shortcut-row {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  padding: var(--sp-sm) 0;
-  border-bottom: 1px solid var(--color-border);
+  justify-content: space-between;
+  gap: 4px;
+  min-height: 36px;
+  padding: 0 6px;
+}
+.shortcut-row + .shortcut-row {
+  border-top: 1px solid var(--color-border);
+}
+.shortcut-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text);
+  font-size: 10px;
 }
 .shortcut-key {
-  min-width: 100px;
-  padding: 6px 12px;
+  flex-shrink: 0;
+  min-width: 70px;
+  height: 22px;
+  padding: 0 6px;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-bg);
+  border-radius: 4px;
+  background: var(--color-surface-alt);
+  color: var(--color-muted);
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.shortcut-key:hover {
+  border-color: var(--color-primary-soft);
   color: var(--color-text);
 }
 .shortcut-key.capturing {
   border-color: var(--color-primary);
-  color: var(--color-primary);
-}
-.about {
-  text-align: center;
-}
-.about-logo {
-  width: 56px;
-  height: 56px;
-  margin: 0 auto var(--sp-md);
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
   background: var(--color-primary-soft);
   color: var(--color-primary);
-  font-weight: 700;
-  font-size: 18pt;
 }
-.about .primary-btn {
-  margin-left: 8px;
-  padding: 4px 12px;
+.shortcut-hint {
+  margin-top: 10px;
+}
+/* ---- 关于 ---- */
+.about-shell {
+  padding: 10px;
+  min-height: 440px;
+  text-align: center;
+}
+.options-page.embedded .about-shell {
+  flex: 1;
+}
+.about-card-title {
+  margin: 0 0 14px;
+  color: var(--color-text);
+  font-size: var(--fs-h2);
+  font-weight: 600;
+  text-align: left;
+}
+.about-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.about-logo {
+  width: 44px;
+  height: 44px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--color-primary);
+  color: #fff;
+  box-shadow: 0 3px 8px rgba(43, 165, 93, 0.22);
+}
+.about-product {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+.about-version {
+  margin: 2px 0 0;
+  color: var(--color-muted);
+  font-size: 10px;
+}
+.about-desc {
+  margin: 8px auto 14px;
+  max-width: 140px;
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.about-info-card {
+  padding: 9px 10px;
+  margin-top: 10px;
+  border-radius: 6px;
+  background: var(--color-bg);
+  text-align: left;
+}
+.about-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.about-version-row strong {
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.about-version-row .primary-btn {
+  padding: 5px 11px;
+  font-size: 11px;
+  border-radius: 6px;
+}
+.about-link {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 8px 0 0;
+  color: var(--color-muted);
+  font-size: 10px;
+  text-decoration: none;
+  word-break: break-all;
+}
+.about-link:hover {
+  color: var(--color-primary);
+}
+.about-link svg {
+  flex-shrink: 0;
+}
+.about-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+.about-row + .about-row {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--color-border);
+}
+.about-row > span {
+  flex-shrink: 0;
+  color: var(--color-muted);
+}
+.about-row strong {
+  color: var(--color-text);
+  font-weight: 500;
+}
+.about-home {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-primary);
+  text-decoration: none;
+  font-size: 11px;
+}
+.about-home:hover {
+  text-decoration: underline;
+}
+.about-copyright {
+  margin: 16px 0 0;
+  color: var(--color-muted);
+  font-size: 10px;
 }
 .panel-footer {
   display: flex;

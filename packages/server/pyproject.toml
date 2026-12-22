@@ -1,7 +1,7 @@
 [project]
 name = "ai-kb-assistant"
 version = "0.1.0"
-description = "Local FastAPI server for DeepSeek Assistant"
+description = "Local FastAPI server for AI Assistant"
 readme = "README.md"
 authors = [
     { name = "txh", email = "supercell_T@outlook.com" }

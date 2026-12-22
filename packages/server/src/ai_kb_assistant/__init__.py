@@ -1,4 +1,4 @@
-"""DeepSeek Assistant 本地 FastAPI 后端。"""
+"""AI Assistant 本地 FastAPI 后端。"""
 
 import uvicorn
 

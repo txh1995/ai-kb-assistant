@@ -14,7 +14,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="DeepSeek Assistant", version="1.2.0", lifespan=lifespan)
+app = FastAPI(title="AI Assistant", version="1.2.0", lifespan=lifespan)
 
 
 @app.get("/health", tags=["system"])

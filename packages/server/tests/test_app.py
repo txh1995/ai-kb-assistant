@@ -7,7 +7,7 @@ from ai_kb_assistant.api.app import app
 
 class AppTestCase(unittest.TestCase):
     def test_app_metadata(self) -> None:
-        self.assertEqual(app.title, "DeepSeek Assistant")
+        self.assertEqual(app.title, "AI Assistant")
         self.assertEqual(app.version, "1.2.0")
 
 

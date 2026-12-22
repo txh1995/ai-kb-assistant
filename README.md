@@ -1,4 +1,4 @@
-# DeepSeek Assistant
+# AI Assistant
 
 浏览器侧边栏 AI 助手：网页总结、截图取字/翻译、浏览器操控，支持本地 Ollama 与官方 DeepSeek API 双模式。官方 API 一律由本地后端代理，扩展不直连公网、不暴露密钥。
 

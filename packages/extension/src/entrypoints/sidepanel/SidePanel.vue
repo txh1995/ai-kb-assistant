@@ -28,7 +28,7 @@ const chatArea = ref<HTMLElement | null>(null);
 let disconnect: (() => void) | null = null;
 
 const WELCOME =
-  '你好，我是 DeepSeek Assistant。我可以总结当前网页、提取截图文字、翻译截图内容，并协助完成浏览器任务。有什么可以帮你？';
+  '你好，我是 AI Assistant。我可以总结当前网页、提取截图文字、翻译截图内容，并协助完成浏览器任务。有什么可以帮你？';
 
 function openSettings() {
   disconnect?.();
@@ -255,7 +255,7 @@ function onKeydown(event: KeyboardEvent) {
             <template v-if="!messages.length">
               <div class="welcome">
                 <div class="welcome-logo">AI</div>
-                <h2>DeepSeek Assistant</h2>
+                <h2>AI Assistant</h2>
                 <p>{{ WELCOME }}</p>
               </div>
             </template>

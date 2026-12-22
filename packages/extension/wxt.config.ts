@@ -21,13 +21,13 @@ export default defineConfig({
     },
   },
   manifest: {
-    name: 'DeepSeek Assistant',
+    name: 'AI Assistant',
     description:
       '侧边栏 AI 助手：网页总结、截图取字/翻译、浏览器操控（支持本地模型与官方 API 双模式）',
     version: '1.2.0',
     permissions: ['sidePanel', 'activeTab', 'scripting', 'storage', 'commands', 'tabs'],
     host_permissions: ['http://127.0.0.1:8000/*'],
-    action: { default_title: '打开 DeepSeek Assistant' },
+    action: { default_title: '打开 AI Assistant' },
     commands: {
       capture_ocr: {
         suggested_key: { default: 'Alt+Shift+S' },

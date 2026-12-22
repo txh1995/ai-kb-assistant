@@ -153,12 +153,20 @@ async function copyModel() {
 .header-icon {
   width: 26px;
   height: 26px;
+  padding: 0;
   border: none;
   border-radius: 50%;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
   background: #f1f4f6;
   color: var(--color-muted);
+}
+.header-icon svg {
+  display: block;
+  margin: auto;
 }
 .header-icon:hover {
   color: var(--color-primary);
