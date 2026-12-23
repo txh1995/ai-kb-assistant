@@ -17,3 +17,14 @@ class OcrRequest(BaseModel):
 
 class OcrResponse(BaseModel):
     text: str
+
+
+class TranslateRequest(BaseModel):
+    image: str | None = Field(default=None, description="PNG 图片的 base64 data URL")
+    text: str | None = Field(default=None, description="待翻译的纯文本")
+    target_lang: str = Field(default="简体中文", min_length=1, description="目标语言")
+
+
+class TranslateResponse(BaseModel):
+    text: str
+    source_text: str | None = None

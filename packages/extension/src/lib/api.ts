@@ -117,12 +117,16 @@ export const api = {
       path: '/tools/ocr',
       body: { image, region },
     }),
-  translate: (input: { image?: string; text?: string; targetLang: string }) =>
-    callBackground<{ text: string }>({
+  translate: (input: { image?: string; text?: string; targetLang?: string }) =>
+    callBackground<{ text: string; source_text?: string }>({
       kind: 'api',
       method: 'POST',
       path: '/tools/translate',
-      body: input,
+      body: {
+        image: input.image,
+        text: input.text,
+        target_lang: input.targetLang ?? '简体中文',
+      },
     }),
   search: (query: string) =>
     callBackground<{ results: { title: string; url: string; snippet: string }[]; summary: string }>(

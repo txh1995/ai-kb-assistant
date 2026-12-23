@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, nextTick } from 'vue';
+import { ref, computed, onMounted, nextTick } from 'vue';
 import AppHeader from '../../components/AppHeader.vue';
 import LeftMenu, { type MenuAction } from '../../components/LeftMenu.vue';
 import MessageBubble from '../../components/MessageBubble.vue';
@@ -8,8 +8,13 @@ import HistoryList from '../../components/HistoryList.vue';
 import AppIcon from '../../components/AppIcon.vue';
 import OptionsPage from '../options/OptionsPage.vue';
 import { api } from '../../lib/api';
-import { callBackground, streamChat } from '../../lib/messaging';
-import { getSettings } from '../../lib/storage';
+import { callBackground, streamChat, type CaptureMode } from '../../lib/messaging';
+import {
+  clearCaptureResult,
+  getCaptureResult,
+  getSettings,
+  type CaptureResult,
+} from '../../lib/storage';
 import type { Message, StreamEvent, Session } from '@ai-kb-assistant/shared';
 
 const messages = ref<Message[]>([]);
@@ -21,11 +26,20 @@ const view = ref<'chat' | 'history' | 'settings'>('chat');
 const activeMenu = ref<MenuAction>('new');
 const currentSession = ref<Session | null>(null);
 const error = ref('');
-const ocrLoading = ref(false);
-const ocrResult = ref('');
-const ocrError = ref('');
+const captureMode = ref<CaptureMode | null>(null);
+const captureProcessing = ref(false);
+const captureResult = ref<CaptureResult | null>(null);
 const chatArea = ref<HTMLElement | null>(null);
 let disconnect: (() => void) | null = null;
+
+const captureTitle = computed(() =>
+  captureResult.value?.mode === 'translate' ? '翻译结果' : '识别结果',
+);
+const captureHintText = computed(() =>
+  captureMode.value === 'translate'
+    ? '请在页面上拖拽选择要翻译的区域，按 Esc 取消…'
+    : '请在页面上拖拽选择要提取文字的区域，按 Esc 取消…',
+);
 
 interface PendingFile {
   id: string;
@@ -61,25 +75,61 @@ function openSettings() {
   view.value = 'settings';
 }
 
-async function startCapture(mode: 'ocr' | 'translate') {
-  ocrLoading.value = true;
-  ocrError.value = '';
-  ocrResult.value = '';
+async function startCapture(mode: CaptureMode) {
+  captureResult.value = null;
+  captureProcessing.value = false;
+  await clearCaptureResult();
   try {
-    const result = await callBackground<{ text: string }>({ kind: 'capture', mode });
-    ocrResult.value = result.text || '未识别到文字';
+    await callBackground({ kind: 'captureStart', mode });
+    captureMode.value = mode;
   } catch (e) {
-    ocrError.value = (e as Error).message;
-  } finally {
-    ocrLoading.value = false;
+    captureMode.value = null;
+    captureResult.value = { mode, text: '', error: (e as Error).message, updatedAt: Date.now() };
   }
 }
 
-async function copyOcr() {
+async function cancelCapture() {
+  captureMode.value = null;
+  captureProcessing.value = false;
+  activeMenu.value = 'new';
+  await callBackground({ kind: 'cancelCapture' }).catch(() => undefined);
+  await clearCaptureResult();
+}
+
+function applyCaptureResult(result: CaptureResult) {
+  captureProcessing.value = false;
+  if (result.processing) {
+    captureResult.value = null;
+    captureProcessing.value = true;
+    return;
+  }
+  captureMode.value = null;
+  activeMenu.value = 'new';
+  if (result.cancelled) {
+    captureResult.value = null;
+    return;
+  }
+  captureResult.value = result;
+  if (result.text) {
+    const current = input.value.trim();
+    input.value = current ? `${current}\n${result.text}` : result.text;
+  }
+}
+
+async function closeCaptureResult() {
+  captureResult.value = null;
+  await clearCaptureResult();
+}
+
+async function copyCaptureText() {
+  if (!captureResult.value?.text) return;
   try {
-    await navigator.clipboard.writeText(ocrResult.value);
+    await navigator.clipboard.writeText(captureResult.value.text);
   } catch {
-    ocrError.value = '复制失败';
+    captureResult.value = {
+      ...captureResult.value,
+      error: '复制失败',
+    };
   }
 }
 
@@ -105,11 +155,16 @@ onMounted(async () => {
   deepThinking.value = settings.model.reasoningLevel !== '标准推理';
   messages.value = [];
 
-  const stored = await browser.storage.local.get('lastOcrResult');
-  if (typeof stored.lastOcrResult === 'string') ocrResult.value = stored.lastOcrResult;
+  const stored = await getCaptureResult();
+  if (stored?.processing) {
+    captureProcessing.value = false;
+    await clearCaptureResult();
+  } else if (stored) {
+    applyCaptureResult(stored);
+  }
   browser.storage.onChanged.addListener((changes) => {
-    const value = changes.lastOcrResult?.newValue;
-    if (typeof value === 'string') ocrResult.value = value;
+    const value = changes.captureResult?.newValue as CaptureResult | undefined;
+    if (value) applyCaptureResult(value);
   });
 });
 
@@ -486,25 +541,31 @@ function onKeydown(event: KeyboardEvent) {
       </div>
     </template>
 
-    <div v-if="ocrLoading" class="capture-hint">请在页面上拖拽选择要识别的区域…</div>
+    <div v-if="captureMode" class="capture-hint">
+      <span>{{
+        captureProcessing
+          ? captureMode === 'translate'
+            ? '正在翻译…，请稍候…'
+            : '正在识别文字…，请稍候…'
+          : captureHintText
+      }}</span>
+      <button v-if="!captureProcessing" type="button" @click="cancelCapture">取消</button>
+    </div>
 
-    <div v-if="ocrResult || ocrError" class="ocr-result">
+    <div v-if="captureResult" class="ocr-result">
       <div class="ocr-result-head">
-        <span>识别结果</span>
+        <span>{{ captureTitle }}</span>
         <div class="ocr-result-actions">
-          <button v-if="ocrResult" @click="copyOcr">复制</button>
-          <button
-            @click="
-              ocrResult = '';
-              ocrError = '';
-            "
-          >
-            关闭
-          </button>
+          <button v-if="captureResult.text" @click="copyCaptureText">复制</button>
+          <button @click="closeCaptureResult">关闭</button>
         </div>
       </div>
-      <div v-if="ocrError" class="ocr-error">{{ ocrError }}</div>
-      <pre v-else>{{ ocrResult }}</pre>
+      <details v-if="captureResult.sourceText" class="ocr-source">
+        <summary>识别原文</summary>
+        <pre>{{ captureResult.sourceText }}</pre>
+      </details>
+      <div v-if="captureResult.error" class="ocr-error">{{ captureResult.error }}</div>
+      <pre v-else>{{ captureResult.text }}</pre>
     </div>
 
     <div v-if="pendingFiles.length" class="confirm-overlay" @click.self="cancelPendingFiles">
@@ -810,11 +871,26 @@ function onKeydown(event: KeyboardEvent) {
   right: 0;
   top: 44px;
   z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
   padding: 8px 12px;
   background: rgba(17, 24, 39, 0.88);
   color: #fff;
   font-size: 12px;
   text-align: center;
+}
+.capture-hint button {
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  border-radius: 10px;
+  padding: 1px 8px;
+  background: transparent;
+  color: #fff;
+  font-size: 11px;
+}
+.capture-hint button:hover {
+  background: rgba(255, 255, 255, 0.16);
 }
 .ocr-result {
   position: absolute;
@@ -859,6 +935,24 @@ function onKeydown(event: KeyboardEvent) {
   font-size: 12px;
   line-height: 1.6;
   color: var(--color-text);
+}
+.ocr-source {
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: var(--color-muted);
+}
+.ocr-source summary {
+  cursor: pointer;
+  user-select: none;
+}
+.ocr-source pre {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--color-bg);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--color-muted);
 }
 .ocr-error {
   font-size: 12px;

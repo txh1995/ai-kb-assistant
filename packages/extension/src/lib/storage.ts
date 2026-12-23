@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import type { Settings } from '@ai-kb-assistant/shared';
+import type { CaptureMode } from './messaging';
 
 /** 本地配置默认值。密钥类值只在后端加密存储，前端仅保存掩码与本地令牌。 */
 export const DEFAULT_SETTINGS: Settings = {
@@ -42,16 +43,15 @@ export async function getSettings(): Promise<Settings> {
   const raw = stored[KEY] as Partial<Settings> | undefined;
   if (!raw) return structuredClone(DEFAULT_SETTINGS);
   // 浅合并 + 分区合并，保证新增字段有默认值
-  const modelConfigs =
-    raw.model?.configs?.length
-      ? raw.model.configs
-      : [
-          {
-            id: 'model-default',
-            model: raw.model?.model ?? DEFAULT_SETTINGS.model.model,
-            reasoningLevel: raw.model?.reasoningLevel ?? DEFAULT_SETTINGS.model.reasoningLevel,
-          },
-        ];
+  const modelConfigs = raw.model?.configs?.length
+    ? raw.model.configs
+    : [
+        {
+          id: 'model-default',
+          model: raw.model?.model ?? DEFAULT_SETTINGS.model.model,
+          reasoningLevel: raw.model?.reasoningLevel ?? DEFAULT_SETTINGS.model.reasoningLevel,
+        },
+      ];
   const activeModelConfig =
     modelConfigs.find(
       (item) =>
@@ -97,4 +97,31 @@ export async function getApiToken(): Promise<string> {
 export async function getTheme(): Promise<'light' | 'dark'> {
   const stored = await browser.storage.local.get(KEY);
   return (stored[KEY] as Partial<Settings> | undefined)?.theme ?? 'light';
+}
+
+/** 截图取字/翻译结果：background 完成后写入，侧边栏通过 storage.onChanged 接收。 */
+export interface CaptureResult {
+  mode: CaptureMode;
+  text: string;
+  /** 翻译模式下的 OCR 原文。 */
+  sourceText?: string;
+  error?: string;
+  processing?: boolean;
+  cancelled?: boolean;
+  updatedAt: number;
+}
+
+const CAPTURE_KEY = 'captureResult';
+
+export async function getCaptureResult(): Promise<CaptureResult | null> {
+  const stored = await browser.storage.local.get(CAPTURE_KEY);
+  return (stored[CAPTURE_KEY] as CaptureResult | undefined) ?? null;
+}
+
+export async function saveCaptureResult(result: Omit<CaptureResult, 'updatedAt'>): Promise<void> {
+  await browser.storage.local.set({ [CAPTURE_KEY]: { ...result, updatedAt: Date.now() } });
+}
+
+export async function clearCaptureResult(): Promise<void> {
+  await browser.storage.local.remove(CAPTURE_KEY);
 }

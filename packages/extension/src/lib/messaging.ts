@@ -6,6 +6,8 @@ import type { ApiError, StreamEvent } from '@ai-kb-assistant/shared';
  * 内容脚本/页面通过消息转发，避免在 HTTPS 页面直接请求 http:// 触发混合内容拦截。
  */
 
+export type CaptureMode = 'ocr' | 'translate';
+
 export type RuntimeRequest =
   | {
       kind: 'api';
@@ -26,7 +28,10 @@ export type RuntimeRequest =
   | { kind: 'stop'; sessionId: string }
   | { kind: 'openSidePanel' }
   | { kind: 'captureVisible' }
-  | { kind: 'capture'; mode: 'ocr' | 'translate' };
+  | { kind: 'captureStart'; mode: CaptureMode }
+  | { kind: 'cancelCapture' }
+  | { kind: 'captureCancel'; mode: CaptureMode }
+  | { kind: 'captureResult'; mode: CaptureMode; image: string };
 
 export interface RuntimeResponse<T = unknown> {
   ok: boolean;

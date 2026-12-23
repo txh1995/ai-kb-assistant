@@ -2,6 +2,14 @@
 
 from .chat import ChatAck, ChatRequest
 from .session import SessionRead
-from .tools import OcrRequest, OcrResponse
+from .tools import OcrRequest, OcrResponse, TranslateRequest, TranslateResponse
 
-__all__ = ["ChatAck", "ChatRequest", "OcrRequest", "OcrResponse", "SessionRead"]
+__all__ = [
+    "ChatAck",
+    "ChatRequest",
+    "OcrRequest",
+    "OcrResponse",
+    "SessionRead",
+    "TranslateRequest",
+    "TranslateResponse",
+]

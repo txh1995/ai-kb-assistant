@@ -1,7 +1,7 @@
 import { browser, type Browser } from 'wxt/browser';
 import type { ApiError, StreamEvent } from '@ai-kb-assistant/shared';
-import { getApiToken } from '../lib/storage';
-import type { RuntimeRequest, RuntimeResponse } from '../lib/messaging';
+import { getApiToken, saveCaptureResult } from '../lib/storage';
+import type { CaptureMode, RuntimeRequest, RuntimeResponse } from '../lib/messaging';
 
 export default defineBackground(() => {
   const BASE = 'http://127.0.0.1:8000';
@@ -20,10 +20,11 @@ export default defineBackground(() => {
     const text = await resp.text();
     const payload = text ? JSON.parse(text) : null;
     if (!resp.ok) {
+      const detail = payload?.detail;
       const apiError: ApiError = {
         code: payload?.code ?? 'INTERNAL_ERROR',
-        message: payload?.message ?? '请求失败',
-        detail: payload?.detail,
+        message: payload?.message ?? (typeof detail === 'string' ? detail : '请求失败'),
+        detail,
       };
       throw Object.assign(new Error(apiError.message), { apiError });
     }
@@ -98,41 +99,62 @@ export default defineBackground(() => {
     }
   }
 
-  async function captureAndRecognize(mode: 'ocr' | 'translate'): Promise<RuntimeResponse> {
+  /** 立即在当前标签页启动区域框选，识别结果由 captureResult 消息回传。 */
+  async function startCapture(mode: CaptureMode): Promise<RuntimeResponse> {
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
     if (tab?.id == null) {
       return { ok: false, error: { code: 'NO_TAB', message: '无活动标签页' } };
     }
 
-    const injection = {
-      target: { tabId: tab.id },
-      files: ['capture.js'],
-    } as unknown as Parameters<typeof browser.scripting.executeScript>[0];
-    await browser.scripting.executeScript(injection);
-    const capture = (await browser.tabs.sendMessage(tab.id, {
-      type: 'start-capture',
-      mode,
-    })) as { ok: boolean; image?: string; error?: ApiError };
-    if (!capture?.ok || !capture.image) {
-      return {
-        ok: false,
-        error: capture?.error ?? { code: 'CAPTURE_FAILED', message: '未获取到截图' },
-      };
-    }
-
     try {
-      const result = (await request('POST', '/tools/ocr', {
-        image: capture.image,
-        mode,
-      })) as { text: string };
-      await browser.storage.local.set({ lastOcrResult: result.text });
-      return { ok: true, data: { text: result.text } };
+      // 清理可能残留的旧框选，再注入脚本
+      void browser.tabs.sendMessage(tab.id, { type: 'cancel-capture' }).catch(() => undefined);
+      const injection = {
+        target: { tabId: tab.id },
+        files: ['capture.js'],
+      } as unknown as Parameters<typeof browser.scripting.executeScript>[0];
+      await browser.scripting.executeScript(injection);
     } catch (e) {
       return {
         ok: false,
+        error: {
+          code: 'CAPTURE_UNAVAILABLE',
+          message: `无法在当前页面启动截图：${(e as Error).message}`,
+        },
+      };
+    }
+
+    void browser.tabs.sendMessage(tab.id, { type: 'start-capture', mode }).catch(async (e) => {
+      await saveCaptureResult({
+        mode,
+        text: '',
+        error: `无法启动区域框选：${(e as Error).message}`,
+      });
+    });
+
+    return { ok: true, data: { started: true } };
+  }
+
+  /** 接收裁剪后的图片，执行 OCR 或 OCR + 翻译，并把结果写入 storage 通知侧边栏。 */
+  async function handleCaptureResult(mode: CaptureMode, image: string): Promise<RuntimeResponse> {
+    try {
+      await saveCaptureResult({ mode, text: '', processing: true });
+      const result = (await request(
+        'POST',
+        mode === 'translate' ? '/tools/translate' : '/tools/ocr',
+        mode === 'translate' ? { image } : { image, mode },
+      )) as { text: string; source_text?: string };
+      const text = result.text || (mode === 'translate' ? '翻译结果为空' : '未识别到文字');
+      await saveCaptureResult({ mode, text, sourceText: result.source_text });
+      return { ok: true };
+    } catch (e) {
+      const message = (e as Error).message;
+      await saveCaptureResult({ mode, text: '', error: message });
+      return {
+        ok: false,
         error: (e as { apiError?: ApiError }).apiError ?? {
-          code: 'OCR_FAILED',
-          message: (e as Error).message,
+          code: 'CAPTURE_FAILED',
+          message,
         },
       };
     }
@@ -195,8 +217,32 @@ export default defineBackground(() => {
         );
     }
 
-    if (msg.kind === 'capture') {
-      return captureAndRecognize(msg.mode);
+    if (msg.kind === 'captureStart') {
+      return startCapture(msg.mode);
+    }
+
+    if (msg.kind === 'cancelCapture') {
+      void browser.tabs
+        .query({ active: true, currentWindow: true })
+        .then(([tab]) => {
+          if (tab?.id != null) {
+            void browser.tabs
+              .sendMessage(tab.id, { type: 'cancel-capture' })
+              .catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
+      return Promise.resolve({ ok: true } satisfies RuntimeResponse);
+    }
+
+    if (msg.kind === 'captureCancel') {
+      return saveCaptureResult({ mode: msg.mode, text: '', cancelled: true }).then(
+        () => ({ ok: true }) satisfies RuntimeResponse,
+      );
+    }
+
+    if (msg.kind === 'captureResult') {
+      return handleCaptureResult(msg.mode, msg.image);
     }
 
     return Promise.resolve({
@@ -223,7 +269,7 @@ export default defineBackground(() => {
     if (command === 'capture_ocr' || command === 'capture_translate') {
       void browser.runtime
         .sendMessage({
-          kind: 'capture',
+          kind: 'captureStart',
           mode: command === 'capture_ocr' ? 'ocr' : 'translate',
         })
         .catch(() => undefined);

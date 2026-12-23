@@ -1,4 +1,5 @@
 import { browser } from 'wxt/browser';
+import type { CaptureMode } from '../lib/messaging';
 
 interface SelectionRect {
   x: number;
@@ -7,24 +8,47 @@ interface SelectionRect {
   height: number;
 }
 
+interface StartCaptureMessage {
+  type: 'start-capture';
+  mode?: CaptureMode;
+}
+
 export default defineUnlistedScript(() => {
-  const flag = '__deepseek_capture_installed__';
+  const flag = '__ai_assistant_capture_installed__';
   if ((window as unknown as Record<string, boolean>)[flag]) return;
   (window as unknown as Record<string, boolean>)[flag] = true;
 
   let overlay: HTMLDivElement | null = null;
   let selectionBox: HTMLDivElement | null = null;
   let start: { x: number; y: number } | null = null;
+  let cancelCurrent: (() => void) | null = null;
 
   function cleanup() {
     overlay?.remove();
     overlay = null;
     selectionBox = null;
     start = null;
+    cancelCurrent = null;
   }
 
-  function waitForSelection(): Promise<SelectionRect | null> {
+  function waitForSelection(mode: CaptureMode): Promise<SelectionRect | null> {
+    cleanup();
+
     return new Promise((resolve) => {
+      const finish = (rect: SelectionRect | null, fromCancel = false) => {
+        document.removeEventListener('mousedown', onDown);
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+        document.removeEventListener('keydown', onKey);
+        cleanup();
+        if (!rect && !fromCancel) {
+          void browser.runtime.sendMessage({ kind: 'captureCancel', mode }).catch(() => undefined);
+        }
+        resolve(rect);
+      };
+
+      cancelCurrent = () => finish(null, true);
+
       overlay = document.createElement('div');
       Object.assign(overlay.style, {
         position: 'fixed',
@@ -35,7 +59,10 @@ export default defineUnlistedScript(() => {
       });
 
       const hint = document.createElement('div');
-      hint.textContent = '拖拽选择要提取文字的区域，按 Esc 取消';
+      hint.textContent =
+        mode === 'translate'
+          ? '拖拽选择要翻译的区域，按 Esc 取消'
+          : '拖拽选择要提取文字的区域，按 Esc 取消';
       Object.assign(hint.style, {
         position: 'absolute',
         top: '16px',
@@ -90,22 +117,11 @@ export default defineUnlistedScript(() => {
           width: Math.abs(event.clientX - start.x),
           height: Math.abs(event.clientY - start.y),
         };
-        document.removeEventListener('mousedown', onDown);
-        document.removeEventListener('mousemove', onMove);
-        document.removeEventListener('mouseup', onUp);
-        document.removeEventListener('keydown', onKey);
-        cleanup();
-        resolve(rect.width > 4 && rect.height > 4 ? rect : null);
+        finish(rect.width > 4 && rect.height > 4 ? rect : null);
       };
 
       const onKey = (event: KeyboardEvent) => {
-        if (event.key !== 'Escape') return;
-        document.removeEventListener('mousedown', onDown);
-        document.removeEventListener('mousemove', onMove);
-        document.removeEventListener('mouseup', onUp);
-        document.removeEventListener('keydown', onKey);
-        cleanup();
-        resolve(null);
+        if (event.key === 'Escape') finish(null);
       };
 
       document.body.appendChild(overlay);
@@ -154,15 +170,34 @@ export default defineUnlistedScript(() => {
 
   browser.runtime.onMessage.addListener((message: unknown) => {
     if (!message || typeof message !== 'object') return undefined;
-    if ((message as { type?: string }).type !== 'start-capture') return undefined;
+    const type = (message as { type?: string }).type;
+    if (type === 'cancel-capture') {
+      cancelCurrent?.();
+      return Promise.resolve({ ok: true });
+    }
+    if (type !== 'start-capture') return undefined;
+
+    const mode = (message as StartCaptureMessage).mode ?? 'ocr';
 
     return (async () => {
-      const rect = await waitForSelection();
+      const rect = await waitForSelection(mode);
       if (!rect) {
-        return { ok: false, error: { code: 'CANCELLED', message: '已取消框选' } };
+        return { ok: false, cancelled: true, error: { code: 'CANCELLED', message: '已取消框选' } };
       }
       try {
-        return { ok: true, image: await cropSelection(rect) };
+        const image = await cropSelection(rect);
+        const response = (await browser.runtime.sendMessage({
+          kind: 'captureResult',
+          mode,
+          image,
+        })) as { ok?: boolean; error?: { message: string } };
+        if (!response?.ok) {
+          return {
+            ok: false,
+            error: { code: 'CAPTURE_FAILED', message: response?.error?.message ?? '识别失败' },
+          };
+        }
+        return { ok: true };
       } catch (error) {
         return {
           ok: false,
