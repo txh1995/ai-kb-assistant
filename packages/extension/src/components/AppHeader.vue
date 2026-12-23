@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import AppIcon from './AppIcon.vue';
+import ModelIcon from './ModelIcon.vue';
+import { resolveModelIcon } from '../lib/model-icons';
 import { api } from '../lib/api';
 import { getSettings, saveSettings } from '../lib/storage';
 import { applyTheme, nextTheme } from '../lib/theme';
@@ -23,6 +25,8 @@ const modelOptions = computed(() => {
   }
   return options;
 });
+
+const currentIcon = computed(() => resolveModelIcon(currentModel.value, provider.value));
 
 onMounted(async () => {
   const settings = await getSettings();
@@ -88,7 +92,9 @@ async function copyModel() {
 <template>
   <header class="app-header">
     <div class="model-chip" :title="`当前接入：${provider === 'local' ? '本地模型' : '官方 API'}`">
-      <span class="chip-icon"><AppIcon name="ai" :size="13" /></span>
+      <span class="chip-icon" :class="{ branded: currentIcon }">
+        <ModelIcon :model="currentModel" :provider="provider" :size="13" />
+      </span>
       <span class="status-dot" :class="{ online }" />
       <button
         type="button"
@@ -111,7 +117,8 @@ async function copyModel() {
           :aria-selected="m.id === currentModel"
           @click="selectModel(m.id)"
         >
-          {{ m.name }}
+          <ModelIcon :model="m.id" :provider="provider" :size="14" />
+          <span class="option-name">{{ m.name }}</span>
         </button>
       </div>
       <span
@@ -172,6 +179,11 @@ async function copyModel() {
   color: #fff;
   flex-shrink: 0;
 }
+.chip-icon.branded {
+  background: #fff;
+  border: 1px solid var(--color-border);
+  color: inherit;
+}
 .status-dot {
   width: 6px;
   height: 6px;
@@ -227,6 +239,7 @@ async function copyModel() {
 .model-option {
   display: flex;
   align-items: center;
+  gap: 7px;
   width: 100%;
   padding: 6px 8px;
   border: none;
@@ -236,6 +249,10 @@ async function copyModel() {
   font-size: 12px;
   text-align: left;
   white-space: nowrap;
+}
+.option-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .model-option:hover,
 .model-option.active {
