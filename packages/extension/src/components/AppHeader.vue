@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import AppIcon from './AppIcon.vue';
 import { api } from '../lib/api';
 import { getSettings, saveSettings } from '../lib/storage';
@@ -14,6 +14,15 @@ const models = ref<{ id: string; name: string; reasoning: boolean }[]>([]);
 const provider = ref<ProviderType>('local');
 const online = ref(false);
 const copied = ref(false);
+const modelMenuOpen = ref(false);
+
+const modelOptions = computed(() => {
+  const options = [...models.value];
+  if (!options.some((m) => m.id === currentModel.value)) {
+    options.unshift({ id: currentModel.value, name: currentModel.value, reasoning: false });
+  }
+  return options;
+});
 
 onMounted(async () => {
   const settings = await getSettings();
@@ -29,6 +38,13 @@ onMounted(async () => {
   } catch {
     online.value = false;
   }
+  document.addEventListener('click', handleDocumentClick);
+  window.addEventListener('keydown', handleKeydown);
+});
+
+onUnmounted(() => {
+  document.removeEventListener('click', handleDocumentClick);
+  window.removeEventListener('keydown', handleKeydown);
 });
 
 async function toggleTheme() {
@@ -39,15 +55,26 @@ async function toggleTheme() {
   await saveSettings(settings);
 }
 
-async function onModelChange(event: Event) {
-  const model = (event.target as HTMLSelectElement).value;
+async function selectModel(model: string) {
+  modelMenuOpen.value = false;
+  if (!model || model === currentModel.value) return;
   currentModel.value = model;
   const settings = await getSettings();
   settings.model.model = model;
   await saveSettings(settings);
 }
 
+function handleDocumentClick(event: MouseEvent) {
+  if (event.target instanceof Element && event.target.closest('.model-chip')) return;
+  modelMenuOpen.value = false;
+}
+
+function handleKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') modelMenuOpen.value = false;
+}
+
 async function copyModel() {
+  modelMenuOpen.value = false;
   try {
     await navigator.clipboard.writeText(currentModel.value);
     copied.value = true;
@@ -63,10 +90,30 @@ async function copyModel() {
     <div class="model-chip" :title="`当前接入：${provider === 'local' ? '本地模型' : '官方 API'}`">
       <span class="chip-icon"><AppIcon name="ai" :size="13" /></span>
       <span class="status-dot" :class="{ online }" />
-      <select :value="currentModel" @change="onModelChange" aria-label="切换模型">
-        <option v-if="!models.length" :value="currentModel">{{ currentModel }}</option>
-        <option v-for="m in models" :key="m.id" :value="m.id">{{ m.name }}</option>
-      </select>
+      <button
+        type="button"
+        class="model-trigger"
+        :aria-expanded="modelMenuOpen"
+        aria-label="切换模型"
+        @click="modelMenuOpen = !modelMenuOpen"
+      >
+        <span class="model-name">{{ currentModel }}</span>
+        <AppIcon name="chevron" :size="12" class="model-chevron" :class="{ open: modelMenuOpen }" />
+      </button>
+      <div v-if="modelMenuOpen" class="model-menu" role="listbox">
+        <button
+          v-for="m in modelOptions"
+          :key="m.id"
+          type="button"
+          class="model-option"
+          :class="{ active: m.id === currentModel }"
+          role="option"
+          :aria-selected="m.id === currentModel"
+          @click="selectModel(m.id)"
+        >
+          {{ m.name }}
+        </button>
+      </div>
       <span
         class="chip-copy"
         role="button"
@@ -92,6 +139,8 @@ async function copyModel() {
 
 <style scoped>
 .app-header {
+  position: relative;
+  z-index: 5;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -102,6 +151,7 @@ async function copyModel() {
   flex-shrink: 0;
 }
 .model-chip {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -132,14 +182,68 @@ async function copyModel() {
 .status-dot.online {
   background: var(--color-primary);
 }
-.model-chip select {
+.model-trigger {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 120px;
+  padding: 0;
   border: none;
   background: transparent;
   color: inherit;
   font-size: 13px;
-  outline: none;
-  max-width: 120px;
+  line-height: 1;
   cursor: pointer;
+}
+.model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-chevron {
+  flex-shrink: 0;
+  color: var(--color-muted);
+  transition: transform 0.18s ease;
+}
+.model-chevron.open {
+  transform: rotate(180deg);
+}
+.model-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  min-width: 180px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  box-shadow: 0 8px 20px rgba(17, 24, 39, 0.12);
+}
+.model-option {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+}
+.model-option:hover,
+.model-option.active {
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+}
+.model-option.active {
+  font-weight: 600;
 }
 .chip-copy {
   display: grid;
