@@ -1,0 +1,222 @@
+"""通用设置持久化服务：设置表 + 提供方加密密钥 + 快捷键表。"""
+
+import json
+import uuid
+
+from sqlmodel import Session, select
+
+from ..db.models import ApiProvider, Setting, Shortcut
+from ..schemas.settings import (
+    GeneralSettingsRead,
+    ModelSettingsRead,
+    ProviderCreate,
+    ProviderRead,
+    ProviderWrite,
+    SettingsRead,
+    SettingsWrite,
+    ShortcutBindingRead,
+    ShortcutAction,
+    Theme,
+)
+from .crypto import decrypt_secret, encrypt_secret, mask_secret
+
+DEFAULT_PROVIDER = ProviderRead(
+    id="local-default",
+    type="local",
+    name="本地 Ollama",
+    baseUrl="http://127.0.0.1:11434/v1",
+    model="deepseek-chat",
+)
+
+DEFAULT_MODEL = ModelSettingsRead(
+    model="deepseek-chat",
+    reasoningLevel="标准推理",
+    configs=[
+        {
+            "id": "model-default",
+            "model": "deepseek-chat",
+            "reasoningLevel": "标准推理",
+        }
+    ],
+)
+
+DEFAULT_SHORTCUTS = [
+    ShortcutBindingRead(action=ShortcutAction.capture_ocr, binding="Alt+Shift+S"),
+    ShortcutBindingRead(action=ShortcutAction.capture_translate, binding="Alt+Shift+T"),
+    ShortcutBindingRead(action=ShortcutAction.control_browser, binding="Alt+Shift+B"),
+]
+
+
+def _get_setting(session: Session, key: str) -> str | None:
+    row = session.get(Setting, key)
+    return row.value if row else None
+
+
+def _set_setting(session: Session, key: str, value: str) -> None:
+    row = session.get(Setting, key)
+    if row:
+        row.value = value
+    else:
+        session.add(Setting(key=key, value=value))
+
+
+def _mask_existing(encrypted: str | None, passphrase: str) -> str:
+    if not encrypted:
+        return ""
+    try:
+        return mask_secret(decrypt_secret(encrypted, passphrase))
+    except ValueError:
+        return "****"
+
+
+def load_settings(session: Session, passphrase: str) -> SettingsRead:
+    rows = session.exec(select(ApiProvider)).all()
+    providers = [
+        ProviderRead(
+            id=row.id,
+            type=row.type,  # type: ignore[arg-type]
+            name=row.name,
+            baseUrl=row.base_url,
+            model=row.model,
+            apiKeyMasked=_mask_existing(row.api_key_enc, passphrase),
+        )
+        for row in rows
+    ]
+    if not providers:
+        providers = [DEFAULT_PROVIDER.model_copy()]
+
+    word_assistant = (_get_setting(session, "word_selection_assistant") or "true").lower() == "true"
+    theme_value = _get_setting(session, "theme") or Theme.light.value
+    model_json = _get_setting(session, "model")
+    model = (
+        ModelSettingsRead.model_validate_json(model_json) if model_json else DEFAULT_MODEL.model_copy()
+    )
+
+    shortcut_rows = session.exec(select(Shortcut)).all()
+    shortcuts = (
+        [
+            ShortcutBindingRead(action=row.action, binding=row.binding)  # type: ignore[arg-type]
+            for row in shortcut_rows
+        ]
+        if shortcut_rows
+        else [item.model_copy() for item in DEFAULT_SHORTCUTS]
+    )
+
+    return SettingsRead(
+        general=GeneralSettingsRead(
+            providers=providers,
+            wordSelectionAssistant=word_assistant,
+        ),
+        model=model,
+        shortcuts=shortcuts,
+        theme=Theme(theme_value),
+    )
+
+
+def save_settings(session: Session, payload: SettingsWrite, passphrase: str) -> SettingsRead:
+    existing = {row.id: row.api_key_enc for row in session.exec(select(ApiProvider)).all()}
+    for row in session.exec(select(ApiProvider)).all():
+        session.delete(row)
+    session.flush()
+
+    for provider in payload.general.providers:
+        encrypted = existing.get(provider.id)
+        if provider.apiKey:
+            mask = _mask_existing(encrypted, passphrase)
+            if provider.apiKey != mask:
+                encrypted = encrypt_secret(provider.apiKey, passphrase)
+        session.add(
+            ApiProvider(
+                id=provider.id,
+                type=provider.type.value,
+                name=provider.name,
+                base_url=provider.baseUrl,
+                model=provider.model,
+                api_key_enc=encrypted,
+            )
+        )
+
+    for row in session.exec(select(Shortcut)).all():
+        session.delete(row)
+    session.flush()
+    for shortcut in payload.shortcuts:
+        session.add(Shortcut(action=shortcut.action.value, binding=shortcut.binding))
+
+    _set_setting(session, "word_selection_assistant", str(payload.general.wordSelectionAssistant).lower())
+    _set_setting(session, "theme", payload.theme.value)
+    _set_setting(session, "model", payload.model.model_dump_json())
+    session.commit()
+    return load_settings(session, passphrase)
+
+
+def reset_settings(
+    session: Session,
+    passphrase: str,
+    scope: str | None = None,
+) -> SettingsRead:
+    if scope in (None, "general"):
+        for row in session.exec(select(ApiProvider)).all():
+            session.delete(row)
+        session.add(
+            ApiProvider(
+                id=DEFAULT_PROVIDER.id,
+                type=DEFAULT_PROVIDER.type.value,
+                name=DEFAULT_PROVIDER.name,
+                base_url=DEFAULT_PROVIDER.baseUrl,
+                model=DEFAULT_PROVIDER.model,
+            )
+        )
+        _set_setting(session, "word_selection_assistant", "true")
+    if scope in (None, "model"):
+        _set_setting(session, "model", DEFAULT_MODEL.model_dump_json())
+    if scope in (None, "shortcuts"):
+        for row in session.exec(select(Shortcut)).all():
+            session.delete(row)
+        for shortcut in DEFAULT_SHORTCUTS:
+            session.add(Shortcut(action=shortcut.action.value, binding=shortcut.binding))
+    if scope in (None, "theme"):
+        _set_setting(session, "theme", Theme.light.value)
+    session.commit()
+    return load_settings(session, passphrase)
+
+
+def add_provider(
+    session: Session,
+    payload: ProviderCreate,
+    passphrase: str,
+) -> list[ProviderRead]:
+    current = load_settings(session, passphrase)
+    providers = [
+        ProviderWrite(
+            id=item.id,
+            type=item.type,
+            name=item.name,
+            baseUrl=item.baseUrl,
+            model=item.model,
+        )
+        for item in current.general.providers
+    ]
+    providers.append(
+        ProviderWrite(
+            id=payload.id or uuid.uuid4().hex,
+            type=payload.type,
+            name=payload.name,
+            baseUrl=payload.baseUrl,
+            model=payload.model,
+            apiKey=payload.apiKey,
+        )
+    )
+    updated = save_settings(
+        session,
+        SettingsWrite(
+            general={
+                "providers": providers,
+                "wordSelectionAssistant": current.general.wordSelectionAssistant,
+            },
+            model=current.model,
+            shortcuts=current.shortcuts,
+            theme=current.theme,
+        ),
+        passphrase,
+    )
+    return updated.general.providers

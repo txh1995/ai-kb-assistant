@@ -1,6 +1,7 @@
 import { browser } from 'wxt/browser';
 import type { Settings } from '@ai-kb-assistant/shared';
 import type { CaptureMode } from './messaging';
+import { api } from './api';
 
 /** 本地配置默认值。密钥类值只在后端加密存储，前端仅保存掩码与本地令牌。 */
 export const DEFAULT_SETTINGS: Settings = {
@@ -36,13 +37,16 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: 'light',
 };
 
-const KEY = 'settings';
+const CACHE_KEY = 'settings';
+const TOKEN_KEY = 'apiToken';
 
-export async function getSettings(): Promise<Settings> {
-  const stored = await browser.storage.local.get(KEY);
-  const raw = stored[KEY] as Partial<Settings> | undefined;
-  if (!raw) return structuredClone(DEFAULT_SETTINGS);
-  // 浅合并 + 分区合并，保证新增字段有默认值
+function stripPlainKeys(settings: Settings): Settings {
+  const copy = structuredClone(settings);
+  copy.general.providers = copy.general.providers.map(({ apiKey: _apiKey, ...rest }) => rest);
+  return copy;
+}
+
+function mergeSettings(raw: Partial<Settings>, token: string): Settings {
   const modelConfigs = raw.model?.configs?.length
     ? raw.model.configs
     : [
@@ -70,33 +74,67 @@ export async function getSettings(): Promise<Settings> {
       reasoningLevel: activeModelConfig?.reasoningLevel ?? DEFAULT_SETTINGS.model.reasoningLevel,
     },
     shortcuts: raw.shortcuts?.length ? raw.shortcuts : DEFAULT_SETTINGS.shortcuts,
-    apiToken: raw.apiToken || DEFAULT_SETTINGS.apiToken,
+    apiToken: token,
+    theme: raw.theme === 'dark' ? 'dark' : 'light',
   };
 }
 
-export async function saveSettings(settings: Settings): Promise<void> {
-  await browser.storage.local.set({ [KEY]: settings });
+async function readCache(): Promise<Partial<Settings>> {
+  const stored = await browser.storage.local.get(CACHE_KEY);
+  return stripPlainKeys(mergeSettings((stored[CACHE_KEY] as Partial<Settings>) ?? {}, ''));
 }
 
-export async function resetSettings(scope?: keyof Settings): Promise<Settings> {
-  if (!scope) {
-    await browser.storage.local.set({ [KEY]: structuredClone(DEFAULT_SETTINGS) });
-    return structuredClone(DEFAULT_SETTINGS);
-  }
-  const current = await getSettings();
-  current[scope] = structuredClone(DEFAULT_SETTINGS[scope]) as never;
-  await saveSettings(current);
-  return current;
+async function writeCache(settings: Settings): Promise<void> {
+  await browser.storage.local.set({ [CACHE_KEY]: stripPlainKeys(settings) });
 }
 
 export async function getApiToken(): Promise<string> {
-  return (await getSettings()).apiToken;
+  const stored = await browser.storage.local.get(TOKEN_KEY);
+  const token = stored[TOKEN_KEY] as string | undefined;
+  if (token) return token;
+  const cached = await readCache();
+  return cached.apiToken || DEFAULT_SETTINGS.apiToken;
+}
+
+/** 读取设置：优先后端，后端不可用时回退本地缓存。 */
+export async function getSettings(): Promise<Settings> {
+  const token = await getApiToken();
+  try {
+    const remote = await api.getSettings();
+    const merged = mergeSettings(remote, token);
+    await writeCache(merged);
+    return merged;
+  } catch {
+    return mergeSettings(await readCache(), token);
+  }
+}
+
+/** 保存设置到后端，成功后再更新缓存并清除明文密钥。 */
+export async function saveSettings(settings: Settings): Promise<void> {
+  const token = settings.apiToken?.trim() || (await getApiToken());
+  await browser.storage.local.set({ [TOKEN_KEY]: token });
+  const payload = mergeSettings(settings, token);
+  const remote = await api.saveSettings(payload);
+  await writeCache(mergeSettings(remote, token));
+  settings.general.providers.forEach((provider) => {
+    delete provider.apiKey;
+  });
+  settings.apiToken = token;
+}
+
+export async function resetSettings(scope?: keyof Settings): Promise<Settings> {
+  const token = await getApiToken();
+  const backendScope = scope === 'apiToken' ? undefined : scope;
+  const remote = await api.resetSettings(backendScope);
+  const merged = mergeSettings(remote, token);
+  await writeCache(merged);
+  return merged;
 }
 
 /** 主题偏好单独读取，供入口 HTML 在首屏前应用，避免闪烁。 */
 export async function getTheme(): Promise<'light' | 'dark'> {
-  const stored = await browser.storage.local.get(KEY);
-  return (stored[KEY] as Partial<Settings> | undefined)?.theme ?? 'light';
+  const cached = await readCache();
+  return cached.theme === 'dark' ? 'dark' : 'light';
 }
 
 /** 截图取字/翻译结果：background 完成后写入，侧边栏通过 storage.onChanged 接收。 */

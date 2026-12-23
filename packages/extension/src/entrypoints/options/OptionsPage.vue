@@ -4,7 +4,12 @@ import AppIcon from '../../components/AppIcon.vue';
 import { api } from '../../lib/api';
 import { getSettings, saveSettings, resetSettings } from '../../lib/storage';
 import { applyTheme } from '../../lib/theme';
-import type { Settings, BillingSummary, ProviderConfig, ModelConfig } from '@ai-kb-assistant/shared';
+import type {
+  Settings,
+  BillingSummary,
+  ProviderConfig,
+  ModelConfig,
+} from '@ai-kb-assistant/shared';
 
 type Section = 'general' | 'model' | 'billing' | 'shortcuts' | 'about';
 const sections: {
@@ -27,6 +32,7 @@ const settings = ref<Settings | null>(null);
 const billing = ref<BillingSummary | null>(null);
 const showKey = ref(false);
 const saved = ref(false);
+const saveError = ref('');
 const capturing = ref<string | null>(null);
 let captureHandler: ((event: KeyboardEvent) => void) | null = null;
 const selectedProviderId = ref('');
@@ -48,7 +54,9 @@ onMounted(async () => {
     currentModel.configs.find(
       (item) =>
         item.model === currentModel.model && item.reasoningLevel === currentModel.reasoningLevel,
-    )?.id ?? currentModel.configs[0]?.id ?? '';
+    )?.id ??
+    currentModel.configs[0]?.id ??
+    '';
   try {
     billing.value = await api.billing();
   } catch {
@@ -64,15 +72,25 @@ onUnmounted(() => {
 
 async function save() {
   if (!settings.value) return;
-  await saveSettings(settings.value);
-  applyTheme(settings.value.theme);
-  saved.value = true;
-  setTimeout(() => (saved.value = false), 1500);
+  saveError.value = '';
+  try {
+    await saveSettings(settings.value);
+    applyTheme(settings.value.theme);
+    saved.value = true;
+    setTimeout(() => (saved.value = false), 1500);
+  } catch (e) {
+    saveError.value = (e as Error).message;
+  }
 }
 
 async function reset() {
-  settings.value = await resetSettings(active.value === 'general' ? undefined : undefined);
-  applyTheme(settings.value.theme);
+  saveError.value = '';
+  try {
+    settings.value = await resetSettings();
+    applyTheme(settings.value.theme);
+  } catch (e) {
+    saveError.value = (e as Error).message;
+  }
 }
 
 function addProvider() {
@@ -127,11 +145,7 @@ function addModelConfig() {
 
 /** 删除当前选中的模型配置表单；至少保留一个 */
 function removeModelConfig() {
-  if (
-    !settings.value ||
-    !selectedModelConfigId.value ||
-    settings.value.model.configs.length <= 1
-  ) {
+  if (!settings.value || !selectedModelConfigId.value || settings.value.model.configs.length <= 1) {
     return;
   }
   const configs = settings.value.model.configs;
@@ -202,7 +216,13 @@ async function startCapture(action: string) {
     if (conflict) conflict.binding = previous;
     item.binding = binding;
 
-    await saveSettings(settings.value);
+    try {
+      await saveSettings(settings.value);
+      saveError.value = '';
+    } catch (e) {
+      saveError.value = (e as Error).message;
+      item.binding = previous;
+    }
     cancelCapture();
   };
 
@@ -316,10 +336,10 @@ const shortcutLabels: Record<string, string> = {
                 <div class="form-row">
                   <AppIcon name="lock" :size="14" />
                   <input
-                    v-model="p.apiKeyMasked"
+                    v-model="p.apiKey"
                     :type="showKey ? 'text' : 'password'"
                     aria-label="API Key"
-                    placeholder="输入 API Key"
+                    :placeholder="p.apiKeyMasked ? `已保存：${p.apiKeyMasked}` : '输入 API Key'"
                     autocomplete="off"
                   />
                   <button
@@ -333,11 +353,15 @@ const shortcutLabels: Record<string, string> = {
 
                 <div class="form-row">
                   <AppIcon name="link" :size="14" />
-                  <input v-model="p.baseUrl" aria-label="基础路径" placeholder="输入 API 基础路径" />
+                  <input
+                    v-model="p.baseUrl"
+                    aria-label="基础路径"
+                    placeholder="输入 API 基础路径"
+                  />
                 </div>
               </div>
 
-              <p class="hint">密钥仅保存在本地浏览器，不会上传至第三方服务</p>
+              <p class="hint">密钥加密保存在本地后端，前端仅显示掩码，留空表示不修改</p>
             </div>
 
             <!-- 功能开关 -->
@@ -564,7 +588,8 @@ const shortcutLabels: Record<string, string> = {
               <h3 class="about-product">AI Assistant</h3>
               <p class="about-version">v1.2.0</p>
               <p class="about-desc">
-                浏览器侧边栏 AI 助手，支持网页总结、截图取字/翻译与浏览器操控，可接入本地模型或官方 API
+                浏览器侧边栏 AI 助手，支持网页总结、截图取字/翻译与浏览器操控，可接入本地模型或官方
+                API
               </p>
             </div>
 
@@ -586,12 +611,7 @@ const shortcutLabels: Record<string, string> = {
               </div>
               <div class="about-row">
                 <span>项目主页</span>
-                <a
-                  class="about-home"
-                  :href="REPOSITORY_URL"
-                  target="_blank"
-                  rel="noreferrer"
-                >
+                <a class="about-home" :href="REPOSITORY_URL" target="_blank" rel="noreferrer">
                   <AppIcon name="link" :size="12" />
                   <span>github.com/txh1995/ai-kb-assistant</span>
                 </a>
@@ -603,6 +623,7 @@ const shortcutLabels: Record<string, string> = {
         </template>
 
         <footer v-if="active === 'general' || active === 'model'" class="panel-footer">
+          <span v-if="saveError" class="save-error">{{ saveError }}</span>
           <button class="ghost-btn" @click="reset">恢复默认</button>
           <button class="primary-btn" @click="save">{{ saved ? '已保存' : '保存设置' }}</button>
         </footer>
@@ -1413,6 +1434,11 @@ label select:focus {
   padding: 5px 12px;
   font-size: var(--fs-small);
   border-radius: 14px;
+}
+.save-error {
+  margin-right: auto;
+  color: var(--color-danger);
+  font-size: var(--fs-small);
 }
 .loading {
   padding: var(--sp-xl);

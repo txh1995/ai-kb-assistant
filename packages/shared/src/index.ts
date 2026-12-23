@@ -21,6 +21,8 @@ export interface ProviderConfig {
   model: string;
   /** 仅展示掩码，密钥由后端加密存储，前端永远拿不到明文。 */
   apiKeyMasked?: string;
+  /** 仅用于提交新密钥，保存后立即清空，不会持久化到浏览器。 */
+  apiKey?: string;
 }
 
 export type MessageRole = 'user' | 'assistant' | 'system';

@@ -83,7 +83,7 @@ export const api = {
 
   getSettings: () => callBackground<Settings>({ kind: 'api', method: 'GET', path: '/settings' }),
   saveSettings: (settings: Settings) =>
-    callBackground<{ saved: boolean }>({
+    callBackground<Settings>({
       kind: 'api',
       method: 'PUT',
       path: '/settings',

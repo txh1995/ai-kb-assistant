@@ -9,14 +9,22 @@ export default defineBackground(() => {
   /** 统一注入鉴权头与 JSON 头，解析统一错误结构。 */
   async function request(method: string, path: string, body?: unknown): Promise<unknown> {
     const token = await getApiToken();
-    const resp = await fetch(`${BASE}${path}`, {
-      method,
-      headers: {
-        'Content-Type': 'application/json',
-        'X-API-Token': token,
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    let resp: Response;
+    try {
+      resp = await fetch(`${BASE}${path}`, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Token': token,
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (e) {
+      const message = `无法连接本地后端 ${BASE}，请先运行 pnpm dev:server（${(e as Error).message}）`;
+      throw Object.assign(new Error(message), {
+        apiError: { code: 'BACKEND_UNAVAILABLE', message } satisfies ApiError,
+      });
+    }
     const text = await resp.text();
     const payload = text ? JSON.parse(text) : null;
     if (!resp.ok) {
