@@ -90,7 +90,7 @@ async function copyModel() {
 </script>
 
 <template>
-  <header class="app-header">
+  <header class="app-header" :class="{ dark: theme === 'dark' }">
     <div class="model-chip" :title="`当前接入：${provider === 'local' ? '本地模型' : '官方 API'}`">
       <span class="chip-icon" :class="{ branded: currentIcon }">
         <ModelIcon :model="currentModel" :provider="provider" :size="13" />
@@ -291,5 +291,39 @@ async function copyModel() {
 }
 .header-icon:hover {
   color: var(--color-primary);
+}
+
+/* 深色主题：模型标签、下拉菜单与头部图标统一深色底 + 白色文字/图标 */
+.app-header.dark .model-chip {
+  background: var(--color-surface-alt);
+  color: #fff;
+}
+.app-header.dark .model-chevron,
+.app-header.dark .chip-copy {
+  color: #cbd5e1;
+}
+.app-header.dark .status-dot {
+  background: #6b7280;
+}
+.app-header.dark .model-menu {
+  background: var(--color-bg);
+  border-color: #4b5563;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+.app-header.dark .model-option {
+  color: #fff;
+}
+.app-header.dark .model-option:hover,
+.app-header.dark .model-option.active {
+  background: var(--color-surface-alt);
+  color: #fff;
+}
+.app-header.dark .header-icon {
+  background: var(--color-bg);
+  color: #fff;
+}
+.app-header.dark .header-icon:hover {
+  background: var(--color-surface-alt);
+  color: #fff;
 }
 </style>
