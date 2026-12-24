@@ -168,6 +168,22 @@ export default defineBackground(() => {
     }
   }
 
+  const lastShortcutAt: Partial<Record<string, number>> = {};
+
+  /** 统一执行快捷键动作，并对同一动作做短暂去重（避免 manifest 与内容脚本同时触发）。 */
+  async function runShortcutAction(action: string): Promise<void> {
+    const now = Date.now();
+    if (now - (lastShortcutAt[action] ?? 0) < 300) return;
+    lastShortcutAt[action] = now;
+
+    if (action === 'capture_ocr' || action === 'capture_translate') {
+      await startCapture(action === 'capture_ocr' ? 'ocr' : 'translate');
+    } else if (action === 'control_browser') {
+      const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id != null) await browser.sidePanel.open({ tabId: tab.id }).catch(() => undefined);
+    }
+  }
+
   browser.runtime.onMessage.addListener((msg: RuntimeRequest) => {
     if (msg.kind === 'openSidePanel') {
       void browser.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
@@ -253,6 +269,11 @@ export default defineBackground(() => {
       return handleCaptureResult(msg.mode, msg.image);
     }
 
+    if (msg.kind === 'shortcut') {
+      void runShortcutAction(msg.action);
+      return Promise.resolve({ ok: true } satisfies RuntimeResponse);
+    }
+
     return Promise.resolve({
       ok: false,
       error: { code: 'UNKNOWN_MESSAGE', message: '未知消息' },
@@ -272,17 +293,39 @@ export default defineBackground(() => {
     if (tab.id !== undefined) void browser.sidePanel.open({ tabId: tab.id }).catch(() => undefined);
   });
 
-  // 快捷键：与 manifest.commands 声明一致
+  // 浏览器扩展快捷键设置页手动绑定的命令（与内容脚本监听的设置快捷键互补）
   browser.commands.onCommand.addListener((command) => {
-    if (command === 'capture_ocr' || command === 'capture_translate') {
-      void browser.runtime
-        .sendMessage({
-          kind: 'captureStart',
-          mode: command === 'capture_ocr' ? 'ocr' : 'translate',
-        })
-        .catch(() => undefined);
-    } else if (command === 'control_browser') {
-      void browser.runtime.sendMessage({ kind: 'openSidePanel' }).catch(() => undefined);
+    void runShortcutAction(command);
+  });
+
+  /** 给已打开的标签页补注入监听脚本，避免更新扩展后必须手动刷新每个页面。 */
+  async function injectShortcutListener(tabId: number): Promise<void> {
+    try {
+      const tab = await browser.tabs.get(tabId);
+      if (!tab.url || !/^https?:\/\//.test(tab.url)) return;
+      await browser.scripting.executeScript({
+        target: { tabId },
+        files: ['/content-scripts/content.js'],
+      });
+    } catch {
+      // 页面不可注入或已由 manifest 注入时忽略
     }
+  }
+
+  async function injectIntoTabs() {
+    const tabs = await browser.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+    for (const tab of tabs) {
+      if (tab.id != null) await injectShortcutListener(tab.id);
+    }
+  }
+
+  browser.runtime.onInstalled.addListener(() => {
+    void injectIntoTabs();
+  });
+  browser.runtime.onStartup.addListener(() => {
+    void injectIntoTabs();
+  });
+  browser.tabs.onActivated.addListener(({ tabId }) => {
+    void injectShortcutListener(tabId);
   });
 });

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, nextTick } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import AppHeader from '../../components/AppHeader.vue';
 import LeftMenu, { type MenuAction } from '../../components/LeftMenu.vue';
 import MessageBubble from '../../components/MessageBubble.vue';
@@ -8,6 +8,7 @@ import HistoryList from '../../components/HistoryList.vue';
 import AppIcon from '../../components/AppIcon.vue';
 import OptionsPage from '../options/OptionsPage.vue';
 import { api } from '../../lib/api';
+import { startShortcutListener, type ShortcutBinding } from '../../lib/shortcut-listener';
 import { callBackground, streamChat, type CaptureMode } from '../../lib/messaging';
 import {
   clearCaptureResult,
@@ -27,10 +28,14 @@ const activeMenu = ref<MenuAction>('new');
 const currentSession = ref<Session | null>(null);
 const error = ref('');
 const captureMode = ref<CaptureMode | null>(null);
+const captureStarting = ref(false);
 const captureProcessing = ref(false);
+const captureElapsed = ref(0);
 const captureResult = ref<CaptureResult | null>(null);
+let captureTimer: ReturnType<typeof setInterval> | null = null;
 const chatArea = ref<HTMLElement | null>(null);
 let disconnect: (() => void) | null = null;
+let shortcutBindings: ShortcutBinding[] = [];
 
 const captureTitle = computed(() =>
   captureResult.value?.mode === 'translate' ? '翻译结果' : '识别结果',
@@ -75,9 +80,25 @@ function openSettings() {
   view.value = 'settings';
 }
 
+function setCaptureProcessing(active: boolean) {
+  captureProcessing.value = active;
+  if (captureTimer) {
+    clearInterval(captureTimer);
+    captureTimer = null;
+  }
+  if (active) {
+    const startedAt = Date.now();
+    captureElapsed.value = 0;
+    captureTimer = setInterval(() => {
+      captureElapsed.value = Math.floor((Date.now() - startedAt) / 1000);
+    }, 500);
+  }
+}
+
 async function startCapture(mode: CaptureMode) {
   captureResult.value = null;
-  captureProcessing.value = false;
+  captureStarting.value = true;
+  setCaptureProcessing(false);
   await clearCaptureResult();
   try {
     await callBackground({ kind: 'captureStart', mode });
@@ -85,22 +106,25 @@ async function startCapture(mode: CaptureMode) {
   } catch (e) {
     captureMode.value = null;
     captureResult.value = { mode, text: '', error: (e as Error).message, updatedAt: Date.now() };
+  } finally {
+    captureStarting.value = false;
   }
 }
 
 async function cancelCapture() {
   captureMode.value = null;
-  captureProcessing.value = false;
+  captureStarting.value = false;
+  setCaptureProcessing(false);
   activeMenu.value = 'new';
   await callBackground({ kind: 'cancelCapture' }).catch(() => undefined);
   await clearCaptureResult();
 }
 
 function applyCaptureResult(result: CaptureResult) {
-  captureProcessing.value = false;
+  setCaptureProcessing(false);
   if (result.processing) {
     captureResult.value = null;
-    captureProcessing.value = true;
+    setCaptureProcessing(true);
     return;
   }
   captureMode.value = null;
@@ -163,6 +187,8 @@ watch(view, (next) => {
 
 onMounted(async () => {
   const settings = await getSettings();
+  shortcutBindings = settings.shortcuts;
+  startShortcutListener(() => (view.value === 'settings' ? [] : shortcutBindings));
   deepThinking.value =
     Boolean(settings.model.reasoningLevel) &&
     settings.model.reasoningLevel !== '关闭' &&
@@ -171,7 +197,7 @@ onMounted(async () => {
 
   const stored = await getCaptureResult();
   if (stored?.processing) {
-    captureProcessing.value = false;
+    setCaptureProcessing(false);
     await clearCaptureResult();
   } else if (stored) {
     applyCaptureResult(stored);
@@ -179,7 +205,14 @@ onMounted(async () => {
   browser.storage.onChanged.addListener((changes) => {
     const value = changes.captureResult?.newValue as CaptureResult | undefined;
     if (value) applyCaptureResult(value);
+    const updated = changes.settings?.newValue as { shortcuts?: ShortcutBinding[] } | undefined;
+    if (updated?.shortcuts) shortcutBindings = updated.shortcuts;
   });
+});
+
+onUnmounted(() => {
+  if (captureTimer) clearInterval(captureTimer);
+  captureTimer = null;
 });
 
 async function scrollToBottom() {
@@ -446,6 +479,22 @@ function onKeydown(event: KeyboardEvent) {
               </div>
             </div>
 
+            <div v-if="captureResult" class="ocr-result">
+              <div class="ocr-result-head">
+                <span>{{ captureTitle }}</span>
+                <div class="ocr-result-actions">
+                  <button v-if="captureResult.text" @click="copyCaptureText">复制</button>
+                  <button @click="closeCaptureResult">关闭</button>
+                </div>
+              </div>
+              <details v-if="captureResult.sourceText" class="ocr-source">
+                <summary>识别原文</summary>
+                <pre>{{ captureResult.sourceText }}</pre>
+              </details>
+              <div v-if="captureResult.error" class="ocr-error">{{ captureResult.error }}</div>
+              <pre v-else>{{ captureResult.text }}</pre>
+            </div>
+
             <div class="composer">
               <div class="composer-box">
                 <input
@@ -556,31 +605,37 @@ function onKeydown(event: KeyboardEvent) {
       </div>
     </template>
 
-    <div v-if="captureMode" class="capture-hint">
+    <div
+      v-if="captureMode || captureStarting"
+      class="capture-hint"
+      :class="{ loading: captureProcessing || captureStarting }"
+    >
+      <span v-if="captureProcessing || captureStarting" class="capture-spinner" />
       <span>{{
         captureProcessing
           ? captureMode === 'translate'
             ? '正在翻译…，请稍候…'
             : '正在识别文字…，请稍候…'
-          : captureHintText
+          : captureStarting
+            ? '正在启动截图…'
+            : captureHintText
       }}</span>
-      <button v-if="!captureProcessing" type="button" @click="cancelCapture">取消</button>
+      <button v-if="!captureProcessing && !captureStarting" type="button" @click="cancelCapture">
+        取消
+      </button>
     </div>
 
-    <div v-if="captureResult" class="ocr-result">
-      <div class="ocr-result-head">
-        <span>{{ captureTitle }}</span>
-        <div class="ocr-result-actions">
-          <button v-if="captureResult.text" @click="copyCaptureText">复制</button>
-          <button @click="closeCaptureResult">关闭</button>
-        </div>
+    <div v-if="captureProcessing" class="capture-loading-overlay" role="status" aria-live="polite">
+      <div class="capture-loading-card">
+        <span class="capture-loading-spinner" />
+        <strong>{{
+          captureMode === 'translate' ? '正在翻译图片内容…' : '正在提取图片文字…'
+        }}</strong>
+        <small>首次识别需加载本地模型，请稍候</small>
+        <span v-if="captureElapsed >= 2" class="capture-loading-time">
+          已等待 {{ captureElapsed }} 秒
+        </span>
       </div>
-      <details v-if="captureResult.sourceText" class="ocr-source">
-        <summary>识别原文</summary>
-        <pre>{{ captureResult.sourceText }}</pre>
-      </details>
-      <div v-if="captureResult.error" class="ocr-error">{{ captureResult.error }}</div>
-      <pre v-else>{{ captureResult.text }}</pre>
     </div>
 
     <div v-if="pendingFiles.length" class="confirm-overlay" @click.self="cancelPendingFiles">
@@ -907,19 +962,82 @@ function onKeydown(event: KeyboardEvent) {
 .capture-hint button:hover {
   background: rgba(255, 255, 255, 0.16);
 }
-.ocr-result {
+.capture-hint.loading {
+  background: rgba(17, 24, 39, 0.94);
+}
+.capture-spinner {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border: 2px solid rgba(255, 255, 255, 0.28);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: capture-spin 0.7s linear infinite;
+}
+@keyframes capture-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.capture-loading-overlay {
   position: absolute;
-  left: 44px;
-  right: 0;
-  bottom: 0;
-  z-index: 21;
-  max-height: 55%;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(17, 24, 39, 0.45);
+}
+.capture-loading-card {
+  min-width: 200px;
+  max-width: 280px;
+  padding: 18px 22px;
+  border-radius: 10px;
   display: flex;
   flex-direction: column;
-  padding: 10px 12px;
-  border-top: 1px solid var(--color-border);
+  align-items: center;
+  gap: 8px;
   background: var(--color-surface);
-  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.06);
+  color: var(--color-text);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+  text-align: center;
+}
+.capture-loading-card strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.capture-loading-card small {
+  color: var(--color-muted);
+  font-size: 11px;
+}
+.capture-loading-spinner {
+  width: 26px;
+  height: 26px;
+  border: 3px solid var(--color-primary-soft);
+  border-top-color: var(--color-primary);
+  border-radius: 50%;
+  animation: capture-spin 0.7s linear infinite;
+}
+.capture-loading-time {
+  margin-top: 2px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font-size: 10px;
+}
+.ocr-result {
+  flex-shrink: 0;
+  max-height: 45%;
+  display: flex;
+  flex-direction: column;
+  margin: 0 10px 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.08);
+  overflow-y: auto;
 }
 .ocr-result-head {
   display: flex;

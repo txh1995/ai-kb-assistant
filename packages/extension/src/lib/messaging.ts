@@ -31,7 +31,8 @@ export type RuntimeRequest =
   | { kind: 'captureStart'; mode: CaptureMode }
   | { kind: 'cancelCapture' }
   | { kind: 'captureCancel'; mode: CaptureMode }
-  | { kind: 'captureResult'; mode: CaptureMode; image: string };
+  | { kind: 'captureResult'; mode: CaptureMode; image: string }
+  | { kind: 'shortcut'; action: 'capture_ocr' | 'capture_translate' | 'control_browser' };
 
 export interface RuntimeResponse<T = unknown> {
   ok: boolean;

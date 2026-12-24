@@ -376,5 +376,56 @@ class ResetDefaultsTestCase(unittest.TestCase):
         )
 
 
+class ShortcutSettingsTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.engine = create_engine("sqlite://")
+        SQLModel.metadata.create_all(self.engine)
+        self.session = Session(self.engine)
+
+    def tearDown(self) -> None:
+        self.session.close()
+        self.engine.dispose()
+
+    def test_custom_shortcut_roundtrip_and_reset(self) -> None:
+        custom = [
+            {"action": "capture_ocr", "binding": "Ctrl+Alt+O"},
+            {"action": "capture_translate", "binding": "Ctrl+Alt+T"},
+            {"action": "control_browser", "binding": "Ctrl+Alt+B"},
+        ]
+        save_settings(
+            self.session,
+            SettingsWrite(
+                general={
+                    "providers": [
+                        {
+                            "id": "local-default",
+                            "type": "local",
+                            "name": "",
+                            "baseUrl": "",
+                            "model": "",
+                        }
+                    ]
+                },
+                model={
+                    "model": "",
+                    "reasoningLevel": "",
+                    "configs": [{"id": "model-default", "model": "", "reasoningLevel": ""}],
+                },
+                shortcuts=custom,
+            ),
+            PASSPHRASE,
+        )
+        loaded = load_settings(self.session, PASSPHRASE)
+        self.assertEqual(loaded.shortcuts[0].binding, "Ctrl+Alt+O")
+        self.assertEqual(loaded.shortcuts[2].binding, "Ctrl+Alt+B")
+
+        reset = reset_settings(self.session, PASSPHRASE, scope="shortcuts")
+        self.assertEqual([item.binding for item in reset.shortcuts], [
+            "Alt+Shift+S",
+            "Alt+Shift+T",
+            "Alt+Shift+B",
+        ])
+
+
 if __name__ == "__main__":
     unittest.main()

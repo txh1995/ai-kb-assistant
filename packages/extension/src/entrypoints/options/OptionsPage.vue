@@ -11,6 +11,8 @@ import {
 import { api } from '../../lib/api';
 import { getSettings, saveSettings, resetSettings } from '../../lib/storage';
 import { applyTheme } from '../../lib/theme';
+import { formatShortcutKey, hasModifier } from '../../lib/shortcuts';
+import { startShortcutListener } from '../../lib/shortcut-listener';
 import type {
   Settings,
   BillingSummary,
@@ -43,8 +45,10 @@ const billingError = ref('');
 const showKey = ref(false);
 const saved = ref(false);
 const saveError = ref('');
+const shortcutError = ref('');
 const capturing = ref<string | null>(null);
 let captureHandler: ((event: KeyboardEvent) => void) | null = null;
+let stopShortcuts: (() => void) | null = null;
 const selectedProviderId = ref('');
 const selectedModelConfigId = ref('');
 
@@ -162,10 +166,15 @@ onMounted(async () => {
   await refreshSettings();
   await loadBilling();
   document.addEventListener('click', handleDocumentClick);
+  stopShortcuts = startShortcutListener(() =>
+    capturing.value ? [] : (settings.value?.shortcuts ?? []),
+  );
 });
 
 onUnmounted(() => {
   document.removeEventListener('click', handleDocumentClick);
+  stopShortcuts?.();
+  stopShortcuts = null;
   cancelCapture();
 });
 
@@ -514,12 +523,23 @@ function cancelCapture() {
   capturing.value = null;
 }
 
+async function resetShortcuts() {
+  shortcutError.value = '';
+  try {
+    await resetSettings('shortcuts');
+    await refreshSettings();
+  } catch (e) {
+    shortcutError.value = (e as Error).message;
+  }
+}
+
 async function startCapture(action: string) {
   if (capturing.value === action) {
     cancelCapture();
     return;
   }
   cancelCapture();
+  shortcutError.value = '';
   if (!settings.value) return;
   capturing.value = action;
 
@@ -537,7 +557,13 @@ async function startCapture(action: string) {
     const item = settings.value.shortcuts.find((s) => s.action === activeAction);
     if (!item) return;
 
-    const binding = formatKey(event);
+    const binding = formatShortcutKey(event);
+    if (!hasModifier(binding)) {
+      shortcutError.value = '快捷键需包含 Ctrl / Alt / Meta 中的至少一个修饰键';
+      cancelCapture();
+      return;
+    }
+
     const previous = item.binding;
     const conflict = settings.value.shortcuts.find(
       (s) => s.action !== item.action && s.binding === binding,
@@ -551,24 +577,15 @@ async function startCapture(action: string) {
       saveError.value = '';
     } catch (e) {
       saveError.value = (e as Error).message;
+      shortcutError.value = '快捷键保存失败，已恢复原绑定';
       item.binding = previous;
+      if (conflict) conflict.binding = binding;
     }
     cancelCapture();
   };
 
   captureHandler = handler;
   window.addEventListener('keydown', handler, true);
-}
-
-function formatKey(e: KeyboardEvent): string {
-  const parts: string[] = [];
-  if (e.ctrlKey) parts.push('Ctrl');
-  if (e.shiftKey) parts.push('Shift');
-  if (e.altKey) parts.push('Alt');
-  if (e.metaKey) parts.push('Meta');
-  const key = e.key.length === 1 ? e.key.toUpperCase() : e.key;
-  parts.push(key);
-  return parts.join(' + ');
 }
 
 function formatCount(value: number | undefined): string {
@@ -1086,7 +1103,10 @@ const shortcutLabels: Record<string, string> = {
         <!-- 快捷键 -->
         <template v-else-if="active === 'shortcuts'">
           <section class="card shortcuts-shell">
-            <h2 class="shortcuts-card-title">快捷键</h2>
+            <div class="shortcut-head">
+              <h2 class="shortcuts-card-title">快捷键</h2>
+              <button class="ghost-btn shortcut-reset" @click="resetShortcuts">恢复默认</button>
+            </div>
 
             <div class="shortcut-list">
               <div v-for="s in settings.shortcuts" :key="s.action" class="shortcut-row">
@@ -1102,11 +1122,12 @@ const shortcutLabels: Record<string, string> = {
               </div>
             </div>
 
+            <p v-if="shortcutError" class="shortcut-error">{{ shortcutError }}</p>
             <p class="hint shortcut-hint">
               {{
                 capturing
-                  ? '正在录入：请按键，按 Esc 取消；重复组合键会自动交换'
-                  : '点击快捷键可自定义修改，重复组合键会自动交换'
+                  ? '正在录入：请按组合键（需含 Ctrl / Alt / Meta），按 Esc 取消'
+                  : '点击快捷键即可自定义修改，设置后在网页中直接生效；重复组合键会自动交换'
               }}
             </p>
           </section>
@@ -2027,11 +2048,27 @@ label select:focus {
 .options-page.embedded .shortcuts-shell {
   flex: 1;
 }
+.shortcut-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
 .shortcuts-card-title {
-  margin: 0 0 12px;
+  margin: 0;
   color: var(--color-text);
   font-size: var(--fs-h2);
   font-weight: 600;
+}
+.shortcut-reset {
+  padding: 2px 8px;
+  font-size: 10px;
+}
+.shortcut-error {
+  margin: 8px 0 0;
+  color: var(--color-danger);
+  font-size: 11px;
 }
 .shortcut-list {
   border: 1px solid var(--color-border);
