@@ -5,12 +5,13 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, status
 
 from ...config import get_settings
 from ...core.ocr import extract_text
 from ...schemas import OcrRequest, OcrResponse, TranslateRequest, TranslateResponse
 from ..deps import verify_api_token
+from ..errors import api_error
 
 router = APIRouter(prefix="/tools", tags=["tools"], dependencies=[Depends(verify_api_token)])
 
@@ -55,8 +56,6 @@ def _translate_text(text: str, target_lang: str) -> str:
         },
         {"role": "user", "content": text},
     ]
-    errors: list[str] = []
-
     try:
         result = _chat_completion(
             OLLAMA_CHAT_URL,
@@ -64,8 +63,8 @@ def _translate_text(text: str, target_lang: str) -> str:
         )
         if result:
             return result
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        errors.append(f"本地 Ollama: {exc}")
+    except (urllib.error.URLError, OSError, ValueError):
+        pass
 
     api_key = get_settings().deepseek_api_key
     if api_key:
@@ -77,12 +76,15 @@ def _translate_text(text: str, target_lang: str) -> str:
             )
             if result:
                 return result
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            errors.append(f"官方 API: {exc}")
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
+        reason = "，官方 API 调用失败"
     else:
-        errors.append("未配置 DEEPSEEK_API_KEY")
+        reason = "，且未配置 DEEPSEEK_API_KEY"
 
-    raise RuntimeError("；".join(errors))
+    raise RuntimeError(
+        "没有可用的翻译模型：本地 Ollama 未启动或未安装 deepseek-chat" + reason
+    )
 
 
 @router.post("/ocr", response_model=OcrResponse)
@@ -90,9 +92,11 @@ def ocr(payload: OcrRequest) -> OcrResponse:
     try:
         return OcrResponse(text=extract_text(payload.image))
     except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"OCR_UNAVAILABLE: {exc}",
+        raise api_error(
+            status.HTTP_502_BAD_GATEWAY,
+            "OCR_UNAVAILABLE",
+            "文字识别服务暂时不可用，请检查本地 OCR 模型",
+            str(exc),
         ) from exc
 
 
@@ -103,24 +107,29 @@ def translate(payload: TranslateRequest) -> TranslateResponse:
         try:
             source = extract_text(payload.image)
         except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"OCR_UNAVAILABLE: {exc}",
+            raise api_error(
+                status.HTTP_502_BAD_GATEWAY,
+                "OCR_UNAVAILABLE",
+                "文字识别服务暂时不可用，请检查本地 OCR 模型",
+                str(exc),
             ) from exc
 
     if not source or not source.strip():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="未提供可识别或翻译的文本",
+        raise api_error(
+            status.HTTP_400_BAD_REQUEST,
+            "EMPTY_INPUT",
+            "未识别到可翻译的文字",
         )
 
     source = source.strip()
     try:
         translated = _translate_text(source, payload.target_lang)
     except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"TRANSLATE_UNAVAILABLE: {exc}",
+        raise api_error(
+            status.HTTP_502_BAD_GATEWAY,
+            "TRANSLATE_UNAVAILABLE",
+            "没有可用的翻译模型：本地模型服务未启动或未安装所需模型，且未配置官方 API 密钥",
+            str(exc),
         ) from exc
 
     return TranslateResponse(text=translated, source_text=source)

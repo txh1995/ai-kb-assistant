@@ -177,8 +177,8 @@ export async function saveSettings(settings: Settings): Promise<Settings> {
   try {
     remote = await api.saveSettings(payload);
   } catch (e) {
-    const message = (e as Error).message;
-    if (message.includes('UNAUTHORIZED')) {
+    const code = (e as { apiError?: { code?: string } }).apiError?.code;
+    if (code === 'UNAUTHORIZED' || (e as Error).message.includes('UNAUTHORIZED')) {
       throw new Error('保存失败：设置页中的 API Token 与本地后端 .env 中的 API_TOKEN 不一致', {
         cause: e,
       });

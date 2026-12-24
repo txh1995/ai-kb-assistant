@@ -4,7 +4,7 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlmodel import Session as DBSession
 from sqlmodel import col, select
 
@@ -20,6 +20,7 @@ from ...schemas import (
     SessionUpdate,
 )
 from ..deps import verify_api_token
+from ..errors import api_error
 
 router = APIRouter(
     prefix="/sessions",
@@ -111,7 +112,11 @@ def get_session_detail(
 ) -> SessionDetail:
     row = db.get(SessionModel, session_id)
     if not row:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="SESSION_NOT_FOUND")
+        raise api_error(
+            status.HTTP_404_NOT_FOUND,
+            "SESSION_NOT_FOUND",
+            "会话不存在或已被删除",
+        )
     messages = db.exec(
         select(Message)
         .where(Message.session_id == session_id)
@@ -131,7 +136,11 @@ def update_session(
 ) -> SessionRead:
     row = db.get(SessionModel, session_id)
     if not row:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="SESSION_NOT_FOUND")
+        raise api_error(
+            status.HTTP_404_NOT_FOUND,
+            "SESSION_NOT_FOUND",
+            "会话不存在或已被删除",
+        )
     if payload.title is not None:
         row.title = payload.title
     if payload.model is not None:
@@ -152,7 +161,11 @@ def delete_session(
 ) -> None:
     row = db.get(SessionModel, session_id)
     if not row:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="SESSION_NOT_FOUND")
+        raise api_error(
+            status.HTTP_404_NOT_FOUND,
+            "SESSION_NOT_FOUND",
+            "会话不存在或已被删除",
+        )
     messages = db.exec(select(Message).where(Message.session_id == session_id)).all()
     for item in messages:
         db.delete(item)

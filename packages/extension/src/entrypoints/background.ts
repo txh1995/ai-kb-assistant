@@ -1,79 +1,71 @@
 import { browser, type Browser } from 'wxt/browser';
 import type { ApiError, StreamEvent } from '@ai-kb-assistant/shared';
-import { getApiToken, saveCaptureResult } from '../lib/storage';
+import { saveCaptureResult } from '../lib/storage';
 import type { CaptureMode, RuntimeRequest, RuntimeResponse } from '../lib/messaging';
+import {
+  HttpError,
+  httpRequest,
+  localizeApiError,
+  parseApiError,
+  prepareRequest,
+  type HttpMethod,
+} from '../lib/http';
 
 export default defineBackground(() => {
-  const BASE = 'http://127.0.0.1:8000';
-
-  /** 统一注入鉴权头与 JSON 头，解析统一错误结构。 */
-  async function request(method: string, path: string, body?: unknown): Promise<unknown> {
-    const token = await getApiToken();
-    let resp: Response;
-    try {
-      resp = await fetch(`${BASE}${path}`, {
-        method,
-        headers: {
-          'Content-Type': 'application/json',
-          'X-API-Token': token,
-        },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
-    } catch (e) {
-      const message = `无法连接本地后端 ${BASE}，请先运行 pnpm dev:server（${(e as Error).message}）`;
-      throw Object.assign(new Error(message), {
-        apiError: { code: 'BACKEND_UNAVAILABLE', message } satisfies ApiError,
-      });
-    }
-    const text = await resp.text();
-    const payload = text ? JSON.parse(text) : null;
-    if (!resp.ok) {
-      const detail = payload?.detail;
-      const apiError: ApiError = {
-        code: payload?.code ?? 'INTERNAL_ERROR',
-        message: payload?.message ?? (typeof detail === 'string' ? detail : '请求失败'),
-        detail,
-      };
-      throw Object.assign(new Error(apiError.message), { apiError });
-    }
-    return payload;
+  /** 统一走 http 拦截器：注入鉴权头、解析错误并本地化中文提示。 */
+  async function request(method: HttpMethod, path: string, body?: unknown): Promise<unknown> {
+    return (await httpRequest({ method, path, body })).data;
   }
 
-  /** SSE 流：读取 data: 行，逐条转成 StreamEvent 推给页面。 */
+  /** SSE 流：复用请求拦截器，读取 data: 行并逐条转成 StreamEvent 推给页面。 */
   async function streamChat(
     req: Extract<RuntimeRequest, { kind: 'chat' }>,
     port: Browser.runtime.Port,
   ): Promise<void> {
-    const token = await getApiToken();
+    const prepared = await prepareRequest({
+      method: 'POST',
+      path: '/chat/completions',
+      body: {
+        session_id: req.sessionId,
+        content: req.content,
+        context: req.context,
+        deep_thinking: req.deepThinking,
+        web_search: req.webSearch,
+        model: req.model,
+        provider: req.provider,
+      },
+    });
     let resp: Response;
     try {
-      resp = await fetch(`${BASE}/chat/completions`, {
+      resp = await fetch(prepared.url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-API-Token': token },
-        body: JSON.stringify({
-          session_id: req.sessionId,
-          content: req.content,
-          context: req.context,
-          deep_thinking: req.deepThinking,
-          web_search: req.webSearch,
-          model: req.model,
-          provider: req.provider,
-        }),
+        headers: prepared.headers,
+        body: JSON.stringify(prepared.config.body),
       });
-    } catch (e) {
+    } catch {
       port.postMessage({
         type: 'error',
         code: 'MODEL_UNAVAILABLE',
-        message: (e as Error).message,
+        message: localizeApiError({ code: 'BACKEND_UNAVAILABLE', message: '' }),
       } satisfies StreamEvent);
       port.disconnect();
       return;
     }
     if (!resp.ok || !resp.body) {
+      const text = await resp.text().catch(() => '');
+      let body: unknown = null;
+      if (text) {
+        try {
+          body = JSON.parse(text);
+        } catch {
+          body = null;
+        }
+      }
+      const apiError = parseApiError(resp.status, body);
       port.postMessage({
         type: 'error',
         code: 'MODEL_UNAVAILABLE',
-        message: `HTTP ${resp.status}`,
+        message: localizeApiError(apiError),
       } satisfies StreamEvent);
       port.disconnect();
       return;
@@ -122,21 +114,21 @@ export default defineBackground(() => {
         files: ['capture.js'],
       } as unknown as Parameters<typeof browser.scripting.executeScript>[0];
       await browser.scripting.executeScript(injection);
-    } catch (e) {
+    } catch {
       return {
         ok: false,
         error: {
           code: 'CAPTURE_UNAVAILABLE',
-          message: `无法在当前页面启动截图：${(e as Error).message}`,
+          message: '无法在当前页面启动截图，请刷新页面后重试',
         },
       };
     }
 
-    void browser.tabs.sendMessage(tab.id, { type: 'start-capture', mode }).catch(async (e) => {
+    void browser.tabs.sendMessage(tab.id, { type: 'start-capture', mode }).catch(async () => {
       await saveCaptureResult({
         mode,
         text: '',
-        error: `无法启动区域框选：${(e as Error).message}`,
+        error: '无法启动区域框选，请刷新页面后重试',
       });
     });
 
@@ -156,15 +148,16 @@ export default defineBackground(() => {
       await saveCaptureResult({ mode, text, sourceText: result.source_text });
       return { ok: true };
     } catch (e) {
-      const message = (e as Error).message;
+      const apiError: ApiError =
+        e instanceof HttpError
+          ? e.apiError
+          : ((e as { apiError?: ApiError }).apiError ?? {
+              code: 'CAPTURE_FAILED',
+              message: (e as Error).message,
+            });
+      const message = localizeApiError(apiError);
       await saveCaptureResult({ mode, text: '', error: message });
-      return {
-        ok: false,
-        error: (e as { apiError?: ApiError }).apiError ?? {
-          code: 'CAPTURE_FAILED',
-          message,
-        },
-      };
+      return { ok: false, error: apiError };
     }
   }
 

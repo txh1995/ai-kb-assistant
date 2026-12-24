@@ -7,12 +7,19 @@ import urllib.error
 from unittest.mock import patch
 
 from fastapi import HTTPException
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, Session, create_engine, select
 
 from ai_kb_assistant.api.app import RELEASES_API, app, health, latest_release
 from ai_kb_assistant.api.routers import chat as chat_router
 from ai_kb_assistant.api.routers.chat import list_models, provider_models
+from ai_kb_assistant.api.errors import (
+    api_error,
+    http_exception_handler,
+    validation_exception_handler,
+)
+from ai_kb_assistant.api.routers import tools as tools_router
 from ai_kb_assistant.api.routers.sessions import (
     create_session,
     delete_session,
@@ -26,9 +33,11 @@ from ai_kb_assistant.db import models  # noqa: F401  注册表结构
 from ai_kb_assistant.schemas import (
     ChatRequest,
     ModelRead,
+    OcrRequest,
     SessionCreate,
     SessionUpdate,
     StopRequest,
+    TranslateRequest,
 )
 from ai_kb_assistant.schemas.settings import SettingsWrite
 
@@ -600,6 +609,79 @@ class SessionAndChatTestCase(unittest.TestCase):
         self.assertNotIn("不应输出", "".join(chunks))
         detail = get_session_detail(session_id, db=self.session)
         self.assertEqual(detail.messages[-1].status, "stopped")
+
+
+class OcrAndTranslateTestCase(unittest.TestCase):
+    IMAGE = "data:image/png;base64,AAAA"
+
+    def test_ocr_route_extracts_text_without_model(self) -> None:
+        with patch.object(tools_router, "extract_text", return_value="Hello") as extract:
+            response = tools_router.ocr(OcrRequest(image=self.IMAGE))
+        self.assertEqual(response.text, "Hello")
+        extract.assert_called_once_with(self.IMAGE)
+
+    def test_translate_route_returns_translation_and_source_text(self) -> None:
+        with (
+            patch.object(tools_router, "extract_text", return_value="Hello"),
+            patch.object(tools_router, "_chat_completion", return_value="你好") as chat,
+        ):
+            response = tools_router.translate(TranslateRequest(image=self.IMAGE))
+        self.assertEqual(response.text, "你好")
+        self.assertEqual(response.source_text, "Hello")
+        self.assertIn("简体中文", chat.call_args.args[1]["messages"][0]["content"])
+
+    def test_translate_route_without_model_reports_clear_error(self) -> None:
+        with (
+            patch.object(
+                tools_router, "_chat_completion", side_effect=urllib.error.URLError("refused")
+            ),
+            patch.object(
+                tools_router,
+                "get_settings",
+                return_value=ServerSettings(api_token=PASSPHRASE, deepseek_api_key=None),
+            ),
+        ):
+            with self.assertRaises(HTTPException) as ctx:
+                tools_router.translate(TranslateRequest(text="Hello"))
+        self.assertEqual(ctx.exception.status_code, 502)
+        self.assertIn("TRANSLATE_UNAVAILABLE", str(ctx.exception.detail))
+        self.assertIn("没有可用的翻译模型", str(ctx.exception.detail))
+
+
+class ErrorResponseFormatTestCase(unittest.TestCase):
+    def test_api_error_uses_standard_payload(self) -> None:
+        exc = api_error(502, "TRANSLATE_UNAVAILABLE", "没有可用的翻译模型", "技术细节")
+        self.assertEqual(exc.status_code, 502)
+        self.assertEqual(
+            exc.detail,
+            {
+                "code": "TRANSLATE_UNAVAILABLE",
+                "message": "没有可用的翻译模型",
+                "detail": "技术细节",
+            },
+        )
+
+    def test_http_exception_handler_returns_standard_json(self) -> None:
+        response = asyncio.run(
+            http_exception_handler(None, HTTPException(status_code=401, detail="UNAUTHORIZED: 令牌不匹配"))
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(
+            json.loads(response.body),
+            {"code": "UNAUTHORIZED", "message": "令牌不匹配"},
+        )
+
+    def test_validation_handler_returns_chinese_message(self) -> None:
+        exc = RequestValidationError(
+            errors=[{"loc": ("body", "image"), "msg": "Field required", "type": "missing"}],
+            body={},
+        )
+        response = asyncio.run(validation_exception_handler(None, exc))
+        self.assertEqual(response.status_code, 422)
+        body = json.loads(response.body)
+        self.assertEqual(body["code"], "VALIDATION_ERROR")
+        self.assertIn("请求参数校验未通过", body["message"])
+        self.assertNotIn("Field required", body["message"])
 
 
 if __name__ == "__main__":

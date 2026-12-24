@@ -5,10 +5,16 @@ import urllib.error
 import urllib.request
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.exceptions import RequestValidationError
 
 from ..db.session import init_db
 from .deps import verify_api_token
+from .errors import (
+    http_exception_handler,
+    unhandled_exception_handler,
+    validation_exception_handler,
+)
 from .routers import billing, chat, sessions, settings, tools
 
 RELEASES_API = "https://api.github.com/repos/txh1995/ai-kb-assistant/releases/latest"
@@ -22,6 +28,9 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="AI Assistant", version="1.2.0", lifespan=lifespan)
+app.add_exception_handler(HTTPException, http_exception_handler)
+app.add_exception_handler(RequestValidationError, validation_exception_handler)
+app.add_exception_handler(Exception, unhandled_exception_handler)
 
 
 @app.get("/health", tags=["system"])

@@ -7,7 +7,7 @@ import urllib.request
 import uuid
 from typing import Annotated, Any, Iterator
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 from sqlmodel import Session as DBSession
 from sqlmodel import col, select
@@ -18,6 +18,7 @@ from ...db.models import Message, SessionModel, utcnow
 from ...db.session import engine, get_session
 from ...schemas import ChatRequest, ModelRead, StopRequest
 from ..deps import verify_api_token
+from ..errors import api_error
 from .billing import record_usage
 
 router = APIRouter(prefix="/chat", tags=["chat"], dependencies=[Depends(verify_api_token)])
@@ -108,7 +109,7 @@ def provider_models(
     settings = load_settings(db, config.api_token)
     provider = next((item for item in settings.general.providers if item.id == provider_id), None)
     if provider is None:
-        raise HTTPException(status_code=404, detail="提供商不存在")
+        raise api_error(404, "PROVIDER_NOT_FOUND", "指定的模型提供商不存在")
     return _discover_provider_models(provider, config.deepseek_api_key)
 
 
@@ -126,7 +127,7 @@ def list_models(
     if provider_id is not None:
         target_providers = [item for item in providers if item.id == provider_id]
         if not target_providers:
-            raise HTTPException(status_code=404, detail="提供商不存在")
+            raise api_error(404, "PROVIDER_NOT_FOUND", "指定的模型提供商不存在")
 
     result: list[ModelRead] = []
     seen: set[tuple[str | None, str]] = set()

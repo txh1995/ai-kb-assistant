@@ -2,6 +2,7 @@
 
 from .billing import BillingSummary
 from .chat import ChatAck, ChatRequest, ModelRead, StopRequest
+from .errors import ErrorResponse
 from .session import MessageRead, SessionCreate, SessionDetail, SessionRead, SessionUpdate
 from .settings import (
     GeneralSettingsRead,
@@ -20,6 +21,7 @@ __all__ = [
     "BillingSummary",
     "ChatAck",
     "ChatRequest",
+    "ErrorResponse",
     "ModelRead",
     "GeneralSettingsRead",
     "MessageRead",

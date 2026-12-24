@@ -30,9 +30,9 @@ const error = ref('');
 const captureMode = ref<CaptureMode | null>(null);
 const captureStarting = ref(false);
 const captureProcessing = ref(false);
-const captureElapsed = ref(0);
 const captureResult = ref<CaptureResult | null>(null);
-let captureTimer: ReturnType<typeof setInterval> | null = null;
+const captureError = ref('');
+let captureErrorTimer: ReturnType<typeof setTimeout> | null = null;
 const chatArea = ref<HTMLElement | null>(null);
 let disconnect: (() => void) | null = null;
 let shortcutBindings: ShortcutBinding[] = [];
@@ -82,21 +82,35 @@ function openSettings() {
 
 function setCaptureProcessing(active: boolean) {
   captureProcessing.value = active;
-  if (captureTimer) {
-    clearInterval(captureTimer);
-    captureTimer = null;
+}
+
+function clearCaptureErrorTimer() {
+  if (captureErrorTimer) {
+    clearTimeout(captureErrorTimer);
+    captureErrorTimer = null;
   }
-  if (active) {
-    const startedAt = Date.now();
-    captureElapsed.value = 0;
-    captureTimer = setInterval(() => {
-      captureElapsed.value = Math.floor((Date.now() - startedAt) / 1000);
-    }, 500);
-  }
+}
+
+function hideCaptureError() {
+  clearCaptureErrorTimer();
+  captureError.value = '';
+}
+
+function showCaptureError(message: string) {
+  clearCaptureErrorTimer();
+  const reason = message.replace(/^(?:OCR|TRANSLATE)_UNAVAILABLE:\s*/, '').trim();
+  captureError.value =
+    !reason || !/[\u4e00-\u9fa5]/.test(reason) || /未知错误|Unknown error/i.test(reason)
+      ? '接口调用失败，请确认本地后端已启动后重试'
+      : reason;
+  captureErrorTimer = setTimeout(() => {
+    void closeCaptureError();
+  }, 5000);
 }
 
 async function startCapture(mode: CaptureMode) {
   captureResult.value = null;
+  hideCaptureError();
   captureStarting.value = true;
   setCaptureProcessing(false);
   await clearCaptureResult();
@@ -105,7 +119,9 @@ async function startCapture(mode: CaptureMode) {
     captureMode.value = mode;
   } catch (e) {
     captureMode.value = null;
-    captureResult.value = { mode, text: '', error: (e as Error).message, updatedAt: Date.now() };
+    const message = (e as Error).message;
+    captureResult.value = { mode, text: '', error: message, updatedAt: Date.now() };
+    showCaptureError(message);
   } finally {
     captureStarting.value = false;
   }
@@ -115,6 +131,7 @@ async function cancelCapture() {
   captureMode.value = null;
   captureStarting.value = false;
   setCaptureProcessing(false);
+  hideCaptureError();
   activeMenu.value = 'new';
   await callBackground({ kind: 'cancelCapture' }).catch(() => undefined);
   await clearCaptureResult();
@@ -124,6 +141,7 @@ function applyCaptureResult(result: CaptureResult) {
   setCaptureProcessing(false);
   if (result.processing) {
     captureResult.value = null;
+    hideCaptureError();
     setCaptureProcessing(true);
     return;
   }
@@ -131,8 +149,15 @@ function applyCaptureResult(result: CaptureResult) {
   activeMenu.value = 'new';
   if (result.cancelled) {
     captureResult.value = null;
+    hideCaptureError();
     return;
   }
+  if (result.error) {
+    captureResult.value = result;
+    showCaptureError(result.error);
+    return;
+  }
+  hideCaptureError();
   captureResult.value = result;
   if (result.text) {
     const current = input.value.trim();
@@ -141,6 +166,13 @@ function applyCaptureResult(result: CaptureResult) {
 }
 
 async function closeCaptureResult() {
+  captureResult.value = null;
+  hideCaptureError();
+  await clearCaptureResult();
+}
+
+async function closeCaptureError() {
+  hideCaptureError();
   captureResult.value = null;
   await clearCaptureResult();
 }
@@ -220,8 +252,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
-  if (captureTimer) clearInterval(captureTimer);
-  captureTimer = null;
+  clearCaptureErrorTimer();
 });
 
 async function scrollToBottom() {
@@ -478,6 +509,17 @@ function onKeydown(event: KeyboardEvent) {
             @deleted="onSessionDeleted"
           />
           <template v-else>
+            <div v-if="captureError" class="capture-error-popup" role="alert">
+              <div class="capture-error-head">
+                <strong>{{
+                  captureResult?.mode === 'translate' ? '截图翻译失败' : '截图提取文字失败'
+                }}</strong>
+                <button type="button" title="关闭" @click="closeCaptureError">
+                  <AppIcon name="close" :size="12" />
+                </button>
+              </div>
+              <div class="capture-error-text">{{ captureError }}</div>
+            </div>
             <div ref="chatArea" class="chat-area">
               <template v-if="!messages.length">
                 <div class="welcome">
@@ -492,7 +534,7 @@ function onKeydown(event: KeyboardEvent) {
               </div>
             </div>
 
-            <div v-if="captureResult" class="ocr-result">
+            <div v-if="captureResult && !captureResult.error" class="ocr-result">
               <div class="ocr-result-head">
                 <span>{{ captureTitle }}</span>
                 <div class="ocr-result-actions">
@@ -504,8 +546,7 @@ function onKeydown(event: KeyboardEvent) {
                 <summary>识别原文</summary>
                 <pre>{{ captureResult.sourceText }}</pre>
               </details>
-              <div v-if="captureResult.error" class="ocr-error">{{ captureResult.error }}</div>
-              <pre v-else>{{ captureResult.text }}</pre>
+              <pre>{{ captureResult.text }}</pre>
             </div>
 
             <div class="composer">
@@ -619,36 +660,18 @@ function onKeydown(event: KeyboardEvent) {
     </template>
 
     <div
-      v-if="captureMode || captureStarting"
+      v-if="(captureMode || captureStarting) && !captureProcessing"
       class="capture-hint"
-      :class="{ loading: captureProcessing || captureStarting }"
+      :class="{ loading: captureStarting }"
     >
-      <span v-if="captureProcessing || captureStarting" class="capture-spinner" />
-      <span>{{
-        captureProcessing
-          ? captureMode === 'translate'
-            ? '正在翻译…，请稍候…'
-            : '正在识别文字…，请稍候…'
-          : captureStarting
-            ? '正在启动截图…'
-            : captureHintText
-      }}</span>
-      <button v-if="!captureProcessing && !captureStarting" type="button" @click="cancelCapture">
-        取消
-      </button>
+      <span v-if="captureStarting" class="capture-spinner" />
+      <span>{{ captureStarting ? '正在启动截图…' : captureHintText }}</span>
+      <button v-if="!captureStarting" type="button" @click="cancelCapture">取消</button>
     </div>
 
-    <div v-if="captureProcessing" class="capture-loading-overlay" role="status" aria-live="polite">
-      <div class="capture-loading-card">
-        <span class="capture-loading-spinner" />
-        <strong>{{
-          captureMode === 'translate' ? '正在翻译图片内容…' : '正在提取图片文字…'
-        }}</strong>
-        <small>首次识别需加载本地模型，请稍候</small>
-        <span v-if="captureElapsed >= 2" class="capture-loading-time">
-          已等待 {{ captureElapsed }} 秒
-        </span>
-      </div>
+    <div v-if="captureProcessing" class="capture-loading-tip" role="status" aria-live="polite">
+      <span class="capture-loading-spinner" />
+      <small>处理中…</small>
     </div>
 
     <div v-if="pendingFiles.length" class="confirm-overlay" @click.self="cancelPendingFiles">
@@ -992,34 +1015,20 @@ function onKeydown(event: KeyboardEvent) {
     transform: rotate(360deg);
   }
 }
-.capture-loading-overlay {
+.capture-loading-tip {
   position: absolute;
-  inset: 0;
+  left: 44px;
+  right: 0;
+  top: 44px;
   z-index: 30;
-  display: grid;
-  place-items: center;
-  padding: 16px;
-  background: rgba(17, 24, 39, 0.45);
-}
-.capture-loading-card {
-  min-width: 200px;
-  max-width: 280px;
-  padding: 18px 22px;
-  border-radius: 10px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  background: var(--color-surface);
-  color: var(--color-text);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
-  text-align: center;
+  gap: 6px;
+  padding: 16px 12px;
+  pointer-events: none;
 }
-.capture-loading-card strong {
-  font-size: 13px;
-  font-weight: 600;
-}
-.capture-loading-card small {
+.capture-loading-tip small {
   color: var(--color-muted);
   font-size: 11px;
 }
@@ -1030,14 +1039,6 @@ function onKeydown(event: KeyboardEvent) {
   border-top-color: var(--color-primary);
   border-radius: 50%;
   animation: capture-spin 0.7s linear infinite;
-}
-.capture-loading-time {
-  margin-top: 2px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--color-primary-soft);
-  color: var(--color-primary);
-  font-size: 10px;
 }
 .ocr-result {
   flex-shrink: 0;
@@ -1100,9 +1101,37 @@ function onKeydown(event: KeyboardEvent) {
   line-height: 1.5;
   color: var(--color-muted);
 }
-.ocr-error {
-  font-size: 12px;
+.capture-error-popup {
+  flex-shrink: 0;
+  margin: 10px 10px 0;
+  padding: 10px;
+  border: 1px solid var(--color-danger);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
   color: var(--color-danger);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+}
+.capture-error-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.capture-error-head button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.capture-error-text {
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .confirm-overlay {
   position: absolute;

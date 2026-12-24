@@ -1,10 +1,17 @@
+import { existsSync } from 'node:fs';
 import { defineConfig } from 'wxt';
 import vue from '@vitejs/plugin-vue';
 
 // 文档规格：Manifest V3；权限精确声明，本地后端只绑 127.0.0.1。
 // 官方 API 一律由本地后端代理，扩展不直连公网、不暴露密钥。
+// 显式指向标准 Chrome 路径，避免 web-ext 自动探测失败导致 CDP 提前断开。
+const WINDOWS_CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+const chromeBinary =
+  process.env.WEB_EXT_CHROMIUM_BINARY || (existsSync(WINDOWS_CHROME) ? WINDOWS_CHROME : undefined);
+
 export default defineConfig({
   srcDir: 'src',
+  ...(chromeBinary ? { webExt: { binaries: { chrome: chromeBinary } } } : {}),
   vite: () => ({
     plugins: [vue()],
   }),
