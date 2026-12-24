@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import AppIcon from '../../components/AppIcon.vue';
+import ModelIcon from '../../components/ModelIcon.vue';
+import {
+  CLOUD_PROVIDER_PRESETS,
+  LOCAL_PROVIDER_PRESETS,
+  findProviderPreset,
+  type ProviderPreset,
+} from '../../lib/provider-presets';
 import { api } from '../../lib/api';
 import { getSettings, saveSettings, resetSettings } from '../../lib/storage';
 import { applyTheme } from '../../lib/theme';
@@ -30,6 +37,8 @@ const emit = defineEmits<{ (e: 'back'): void }>();
 const active = ref<Section>('general');
 const settings = ref<Settings | null>(null);
 const billing = ref<BillingSummary | null>(null);
+const billingLoading = ref(false);
+const billingError = ref('');
 const showKey = ref(false);
 const saved = ref(false);
 const saveError = ref('');
@@ -40,11 +49,16 @@ const selectedModelConfigId = ref('');
 
 type ModelField = 'model' | 'reasoningLevel';
 const openModelSelect = ref<{ id: string; field: ModelField } | null>(null);
+const openProviderSelect = ref<string | null>(null);
 const reasoningOptions = ['标准推理', '深度推理'];
 const availableModels = ref<string[]>([]);
 const modelOptions = computed(() => {
   const saved = settings.value
-    ? [settings.value.model.model, ...settings.value.model.configs.map((item) => item.model)]
+    ? [
+        ...settings.value.general.providers.map((item) => item.model),
+        settings.value.model.model,
+        ...settings.value.model.configs.map((item) => item.model),
+      ]
     : [];
   return Array.from(new Set([...availableModels.value, ...saved].filter(Boolean)));
 });
@@ -76,17 +90,27 @@ async function refreshSettings() {
   await loadAvailableModels();
 }
 
-watch(active, () => {
+async function loadBilling() {
+  billingLoading.value = true;
+  billingError.value = '';
+  try {
+    billing.value = await api.billing();
+  } catch (e) {
+    billing.value = null;
+    billingError.value = (e as Error).message;
+  } finally {
+    billingLoading.value = false;
+  }
+}
+
+watch(active, (next) => {
   void refreshSettings();
+  if (next === 'billing') void loadBilling();
 });
 
 onMounted(async () => {
   await refreshSettings();
-  try {
-    billing.value = await api.billing();
-  } catch {
-    billing.value = null;
-  }
+  await loadBilling();
   document.addEventListener('click', handleDocumentClick);
 });
 
@@ -120,17 +144,73 @@ async function reset() {
 
 function addProvider() {
   if (!settings.value) return;
+  const preset = CLOUD_PROVIDER_PRESETS[0];
   const p: ProviderConfig = {
     id: crypto.randomUUID(),
-    type: 'official',
-    name: 'DeepSeek 官方 API',
-    baseUrl: 'https://api.deepseek.com',
-    model: 'deepseek-chat',
+    type: preset.type,
+    name: preset.name,
+    baseUrl: preset.baseUrl,
+    model: preset.model,
+    apiKey: '',
     apiKeyMasked: '',
   };
   settings.value.general.providers.push(p);
   selectedProviderId.value = p.id;
   showKey.value = false;
+}
+
+function providerIconKey(name: string): string {
+  return findProviderPreset(name)?.iconKey ?? name;
+}
+
+function toggleProviderSelect(id: string) {
+  selectedProviderId.value = id;
+  openProviderSelect.value = openProviderSelect.value === id ? null : id;
+  openModelSelect.value = null;
+}
+
+/** 切换提供方：清空旧密钥、填入该提供方正确的调用地址，并立即持久化到后端。 */
+async function pickProviderPreset(provider: ProviderConfig, preset: ProviderPreset) {
+  provider.name = preset.name;
+  provider.type = preset.type;
+  provider.baseUrl = preset.baseUrl;
+  provider.model = preset.model;
+  provider.apiKey = '';
+  provider.apiKeyMasked = '';
+  selectedProviderId.value = provider.id;
+  showKey.value = false;
+  openProviderSelect.value = null;
+  saveError.value = '';
+  if (!settings.value) return;
+  try {
+    await saveSettings(settings.value);
+    await refreshSettings();
+    saved.value = true;
+    setTimeout(() => (saved.value = false), 1500);
+  } catch (e) {
+    saveError.value = (e as Error).message;
+  }
+}
+
+function isPresetActive(name: string, presetName: string): boolean {
+  return name.trim().toLowerCase() === presetName.toLowerCase();
+}
+
+/** 内容被截断时补充原生 tooltip，移入后可查看完整文本。 */
+function setOverflowTooltip(target: HTMLElement, text: string, overflowing: boolean) {
+  if (overflowing && text) target.title = text;
+  else target.removeAttribute('title');
+}
+
+function handleProviderNameOverflow(event: MouseEvent, name: string) {
+  const button = event.currentTarget as HTMLElement;
+  const label = button.querySelector<HTMLElement>('.provider-name');
+  setOverflowTooltip(button, name, !!label && label.scrollWidth > label.clientWidth + 1);
+}
+
+function handleInputOverflow(event: MouseEvent, text: string) {
+  const input = event.currentTarget as HTMLInputElement;
+  setOverflowTooltip(input, text, input.scrollWidth > input.clientWidth + 1);
 }
 
 /** 删除当前选中的接入表单；至少保留一个 */
@@ -200,6 +280,7 @@ function handleDocumentClick(event: MouseEvent) {
   const target = event.target;
   if (target instanceof Element && target.closest('.select-wrap')) return;
   openModelSelect.value = null;
+  openProviderSelect.value = null;
 }
 
 function cancelCapture() {
@@ -356,7 +437,63 @@ const shortcutLabels: Record<string, string> = {
               >
                 <div class="form-row">
                   <span class="inline-label">提供方</span>
-                  <input v-model="p.name" aria-label="提供方" placeholder="输入提供方名称" />
+                  <div class="select-wrap provider-select-wrap">
+                    <button
+                      type="button"
+                      class="model-value select-trigger provider-trigger"
+                      :aria-expanded="openProviderSelect === p.id"
+                      @click.stop="toggleProviderSelect(p.id)"
+                      @mouseenter="handleProviderNameOverflow($event, p.name)"
+                    >
+                      <ModelIcon :model="providerIconKey(p.name)" :provider="p.type" :size="14" />
+                      <span class="provider-name">{{ p.name }}</span>
+                    </button>
+                    <span class="row-select-icon" :class="{ open: openProviderSelect === p.id }">
+                      <AppIcon name="chevron" :size="12" />
+                    </span>
+                    <div
+                      v-if="openProviderSelect === p.id"
+                      class="select-menu provider-menu"
+                      role="listbox"
+                    >
+                      <div class="provider-group-label">本地部署</div>
+                      <button
+                        v-for="preset in LOCAL_PROVIDER_PRESETS"
+                        :key="`local-${preset.name}`"
+                        type="button"
+                        class="select-option provider-option"
+                        :class="{ active: isPresetActive(p.name, preset.name) }"
+                        role="option"
+                        :aria-selected="isPresetActive(p.name, preset.name)"
+                        @click.stop="void pickProviderPreset(p, preset)"
+                      >
+                        <ModelIcon
+                          :model="preset.iconKey ?? preset.name"
+                          :provider="preset.type"
+                          :size="14"
+                        />
+                        <span>{{ preset.name }}</span>
+                      </button>
+                      <div class="provider-group-label">云端 API</div>
+                      <button
+                        v-for="preset in CLOUD_PROVIDER_PRESETS"
+                        :key="`cloud-${preset.name}`"
+                        type="button"
+                        class="select-option provider-option"
+                        :class="{ active: isPresetActive(p.name, preset.name) }"
+                        role="option"
+                        :aria-selected="isPresetActive(p.name, preset.name)"
+                        @click.stop="void pickProviderPreset(p, preset)"
+                      >
+                        <ModelIcon
+                          :model="preset.iconKey ?? preset.name"
+                          :provider="preset.type"
+                          :size="14"
+                        />
+                        <span>{{ preset.name }}</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
                 <div class="form-row">
@@ -381,13 +518,17 @@ const shortcutLabels: Record<string, string> = {
                   <AppIcon name="link" :size="14" />
                   <input
                     v-model="p.baseUrl"
-                    aria-label="基础路径"
-                    placeholder="输入 API 基础路径"
+                    aria-label="调用 API 地址"
+                    placeholder="输入调用 API 地址"
+                    @mouseenter="handleInputOverflow($event, p.baseUrl)"
                   />
                 </div>
               </div>
 
-              <p class="hint">密钥加密保存在本地后端并回显到输入框，留空表示不修改</p>
+              <p class="hint">
+                密钥加密保存在本地后端并回显到输入框；切换提供方会自动清空旧密钥并填入对应 API
+                地址，清空密钥后点击「保存设置」也可删除密钥
+              </p>
             </div>
 
             <!-- 功能开关 -->
@@ -535,7 +676,10 @@ const shortcutLabels: Record<string, string> = {
                 <span>当前余额</span>
               </div>
               <strong>{{ billing?.available ? `¥ ${billing.balance.toFixed(2)}` : '—' }}</strong>
-              <small v-if="!billing?.available">本地模式无计费数据；切换官方 API 后显示</small>
+              <small v-if="billingLoading">加载中…</small>
+              <small v-else-if="!billing?.available">
+                {{ billingError || '本地模式无计费数据；切换官方 API 后显示' }}
+              </small>
             </div>
 
             <div class="stat-grid">
@@ -1064,8 +1208,9 @@ button.model-value {
   border-top: 1px solid var(--color-border);
 }
 .inline-label {
-  width: 56px;
+  width: 35px;
   flex-shrink: 0;
+  white-space: nowrap;
   font-size: var(--fs-small);
   color: var(--color-muted);
 }
@@ -1093,6 +1238,54 @@ button.model-value {
 .provider-form.selected {
   border-color: var(--color-primary);
   box-shadow: 0 0 0 1px var(--color-primary-soft);
+}
+.provider-trigger {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  text-align: left;
+  font-size: var(--fs-body);
+  color: var(--color-text);
+}
+.provider-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.provider-menu {
+  min-width: 190px;
+  max-height: 260px;
+}
+.provider-group-label {
+  padding: 4px 8px;
+  font-size: var(--fs-small);
+  color: var(--color-muted);
+}
+.provider-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  text-align: left;
+}
+.provider-option span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 深色主题下下拉菜单保持深色底 + 白字 */
+:global(html[data-theme='dark']) .select-menu {
+  background: var(--color-bg);
+  border-color: #4b5563;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+:global(html[data-theme='dark']) .select-option {
+  color: #fff;
+}
+:global(html[data-theme='dark']) .select-option:hover,
+:global(html[data-theme='dark']) .select-option.active {
+  background: var(--color-surface-alt);
+  color: #fff;
 }
 
 .hint {

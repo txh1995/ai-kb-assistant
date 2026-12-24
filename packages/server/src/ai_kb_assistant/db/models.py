@@ -67,3 +67,17 @@ class Shortcut(SQLModel, table=True):
 
     action: str = Field(primary_key=True)
     binding: str
+
+
+class UsageRecord(SQLModel, table=True):
+    """官方 API 调用用量记录，用于账单统计。"""
+
+    __tablename__ = "usage_records"
+
+    id: str = Field(primary_key=True)
+    provider: str = Field(index=True)
+    model: str
+    promptTokens: int = 0
+    completionTokens: int = 0
+    amount: float = 0.0
+    createdAt: str = Field(default_factory=utcnow, index=True)

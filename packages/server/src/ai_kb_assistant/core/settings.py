@@ -125,15 +125,29 @@ def load_settings(session: Session, passphrase: str) -> SettingsRead:
 
 
 def save_settings(session: Session, payload: SettingsWrite, passphrase: str) -> SettingsRead:
-    existing = {row.id: row.api_key_enc for row in session.exec(select(ApiProvider)).all()}
-    for row in session.exec(select(ApiProvider)).all():
+    rows = session.exec(select(ApiProvider)).all()
+    existing = {
+        row.id: (row.name, row.type, row.base_url, row.api_key_enc)
+        for row in rows
+    }
+    for row in rows:
         session.delete(row)
     session.flush()
 
     for provider in payload.general.providers:
-        encrypted = existing.get(provider.id)
-        if provider.apiKey and provider.apiKey != _plain_existing(encrypted, passphrase):
-            encrypted = encrypt_secret(provider.apiKey, passphrase)
+        previous = existing.get(provider.id)
+        encrypted = previous[3] if previous else None
+        provider_changed = previous is not None and (
+            previous[0] != provider.name or previous[1] != provider.type.value
+        )
+        if provider.apiKey == "":
+            encrypted = None
+        elif provider.apiKey:
+            if provider.apiKey != _plain_existing(encrypted, passphrase):
+                encrypted = encrypt_secret(provider.apiKey, passphrase)
+        elif provider_changed:
+            # 切换提供方后绝不复用旧服务的密钥
+            encrypted = None
         session.add(
             ApiProvider(
                 id=provider.id,

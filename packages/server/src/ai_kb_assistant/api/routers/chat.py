@@ -14,9 +14,6 @@ from ..deps import verify_api_token
 
 router = APIRouter(prefix="/chat", tags=["chat"], dependencies=[Depends(verify_api_token)])
 
-OLLAMA_TAGS_URL = "http://127.0.0.1:11434/api/tags"
-DEEPSEEK_MODELS_URL = "https://api.deepseek.com/models"
-
 FALLBACK_MODELS = [
     ModelRead(id="deepseek-chat", name="DeepSeek Chat", reasoning=False),
     ModelRead(id="deepseek-reasoner", name="DeepSeek Reasoner", reasoning=True),
@@ -53,9 +50,14 @@ def _fetch_ollama_models(base_url: str) -> list[ModelRead]:
     return result
 
 
-def _fetch_deepseek_models(api_key: str, base_url: str) -> list[ModelRead]:
+def _fetch_official_models(api_key: str, base_url: str) -> list[ModelRead]:
     url = base_url.rstrip("/") + "/models"
-    body = _fetch_json(url, timeout=5, headers={"Authorization": f"Bearer {api_key}"})
+    headers = (
+        {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
+        if "api.anthropic.com" in base_url
+        else {"Authorization": f"Bearer {api_key}"}
+    )
+    body = _fetch_json(url, timeout=5, headers=headers)
     result: list[ModelRead] = []
     for item in body.get("data", []):
         model_id = str(item.get("id") or "").strip()
@@ -71,20 +73,23 @@ def list_models(
     db: DBSession = Depends(get_session),
     config: Settings = Depends(get_settings),
 ) -> list[ModelRead]:
-    """按当前接入提供方返回可用模型清单，并保留设置中已配置的模型。"""
+    """聚合全部已配置 API 接入的可用模型，并保留设置中已配置的模型。"""
     settings = load_settings(db, config.api_token)
-    provider = settings.general.providers[0]
 
     discovered: list[ModelRead] = []
-    try:
-        if provider.type == "local":
-            discovered = _fetch_ollama_models(provider.baseUrl)
-        else:
-            api_key = provider.apiKey or config.deepseek_api_key
-            if api_key:
-                discovered = _fetch_deepseek_models(api_key, provider.baseUrl)
-    except (OSError, ValueError):
-        discovered = []
+    provider_models: list[str] = []
+    for provider in settings.general.providers:
+        if provider.model:
+            provider_models.append(provider.model)
+        try:
+            if provider.type == "local":
+                found = _fetch_ollama_models(provider.baseUrl)
+            else:
+                api_key = provider.apiKey or config.deepseek_api_key
+                found = _fetch_official_models(api_key, provider.baseUrl) if api_key else []
+            discovered.extend(found)
+        except (OSError, ValueError):
+            continue
 
     if not discovered:
         discovered = [item.model_copy() for item in FALLBACK_MODELS]
@@ -96,8 +101,12 @@ def list_models(
             seen.add(item.id)
             result.append(item)
 
-    # 把设置里已保存的模型也补齐，避免切换后从下拉中消失
-    saved_models = [settings.model.model, *(c.model for c in settings.model.configs)]
+    # 每个 API 接入的默认模型与已保存的模型配置都要出现在下拉里
+    saved_models = [
+        *provider_models,
+        settings.model.model,
+        *(c.model for c in settings.model.configs),
+    ]
     for model_id in saved_models:
         if model_id and model_id not in seen:
             seen.add(model_id)
