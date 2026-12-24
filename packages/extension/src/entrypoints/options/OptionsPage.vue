@@ -41,10 +41,21 @@ const selectedModelConfigId = ref('');
 type ModelField = 'model' | 'reasoningLevel';
 const openModelSelect = ref<{ id: string; field: ModelField } | null>(null);
 const reasoningOptions = ['标准推理', '深度推理'];
+const availableModels = ref<string[]>([]);
 const modelOptions = computed(() => {
-  const values = settings.value?.model.configs.map((item) => item.model) ?? [];
-  return Array.from(new Set(['DeepSeek-', 'deepseek-chat', 'deepseek-reasoner', ...values]));
+  const saved = settings.value
+    ? [settings.value.model.model, ...settings.value.model.configs.map((item) => item.model)]
+    : [];
+  return Array.from(new Set([...availableModels.value, ...saved].filter(Boolean)));
 });
+
+async function loadAvailableModels() {
+  try {
+    availableModels.value = (await api.models()).map((item) => item.id);
+  } catch {
+    // 后端不可用时保留已加载的模型列表
+  }
+}
 
 /** 每次进入设置页、切换分区或保存后都从后端重新拉取已保存的数据。 */
 async function refreshSettings() {
@@ -62,6 +73,7 @@ async function refreshSettings() {
     loaded.model.configs[0]?.id ??
     '';
   applyTheme(loaded.theme);
+  await loadAvailableModels();
 }
 
 watch(active, () => {
@@ -149,7 +161,7 @@ function addModelConfig() {
   if (!settings.value) return;
   const config: ModelConfig = {
     id: crypto.randomUUID(),
-    model: 'DeepSeek-',
+    model: availableModels.value[0] ?? settings.value.model.model,
     reasoningLevel: '标准推理',
   };
   settings.value.model.configs.push(config);

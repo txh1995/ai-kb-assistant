@@ -1,6 +1,6 @@
 """Pydantic 请求/响应模型。"""
 
-from .chat import ChatAck, ChatRequest
+from .chat import ChatAck, ChatRequest, ModelRead
 from .session import MessageRead, SessionCreate, SessionDetail, SessionRead, SessionUpdate
 from .settings import (
     GeneralSettingsRead,
@@ -18,6 +18,7 @@ from .tools import OcrRequest, OcrResponse, TranslateRequest, TranslateResponse
 __all__ = [
     "ChatAck",
     "ChatRequest",
+    "ModelRead",
     "GeneralSettingsRead",
     "MessageRead",
     "ModelSettingsRead",

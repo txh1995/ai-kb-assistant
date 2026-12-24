@@ -64,7 +64,20 @@ async function selectModel(model: string) {
   if (!model || model === currentModel.value) return;
   currentModel.value = model;
   const settings = await getSettings();
-  settings.model.model = model;
+  const matched = settings.model.configs.find((item) => item.model === model);
+  if (matched) {
+    settings.model.model = matched.model;
+    settings.model.reasoningLevel = matched.reasoningLevel;
+  } else {
+    const active =
+      settings.model.configs.find(
+        (item) =>
+          item.model === settings.model.model &&
+          item.reasoningLevel === settings.model.reasoningLevel,
+      ) ?? settings.model.configs[0];
+    if (active) active.model = model;
+    settings.model.model = model;
+  }
   await saveSettings(settings);
 }
 

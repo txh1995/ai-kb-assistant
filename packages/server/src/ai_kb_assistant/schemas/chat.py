@@ -16,3 +16,9 @@ class ChatRequest(BaseModel):
 class ChatAck(BaseModel):
     session_id: str
     message_id: str
+
+
+class ModelRead(BaseModel):
+    id: str
+    name: str
+    reasoning: bool = False

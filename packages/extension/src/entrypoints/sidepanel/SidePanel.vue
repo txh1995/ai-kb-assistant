@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, nextTick } from 'vue';
+import { ref, computed, watch, onMounted, nextTick } from 'vue';
 import AppHeader from '../../components/AppHeader.vue';
 import LeftMenu, { type MenuAction } from '../../components/LeftMenu.vue';
 import MessageBubble from '../../components/MessageBubble.vue';
@@ -149,6 +149,14 @@ async function openHistorySession(session: Session) {
   activeMenu.value = 'new';
   await scrollToBottom();
 }
+
+watch(view, (next) => {
+  if (next === 'chat') {
+    void getSettings().then((settings) => {
+      deepThinking.value = settings.model.reasoningLevel !== '标准推理';
+    });
+  }
+});
 
 onMounted(async () => {
   const settings = await getSettings();
