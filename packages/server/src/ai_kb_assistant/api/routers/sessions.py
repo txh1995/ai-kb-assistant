@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import date, datetime, timezone
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlmodel import Session as DBSession
@@ -67,8 +68,8 @@ def _matches_group(updated_at: str, group: str, today: date) -> bool:
 
 @router.get("", response_model=list[SessionRead])
 def list_sessions(
-    keyword: str | None = Query(default=None),
-    group: str | None = Query(default=None),
+    keyword: Annotated[str | None, Query()] = None,
+    group: Annotated[str | None, Query()] = None,
     db: DBSession = Depends(get_session),
 ) -> list[SessionRead]:
     rows = db.exec(select(SessionModel).order_by(col(SessionModel.updated_at).desc())).all()

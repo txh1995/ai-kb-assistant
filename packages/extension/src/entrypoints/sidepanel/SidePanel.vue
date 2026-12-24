@@ -174,6 +174,15 @@ async function openHistorySession(session: Session) {
   await scrollToBottom();
 }
 
+function onSessionDeleted(sessionId: string) {
+  if (currentSession.value?.id === sessionId) {
+    disconnect?.();
+    currentSession.value = null;
+    messages.value = [];
+    streaming.value = false;
+  }
+}
+
 watch(view, (next) => {
   if (next === 'chat') {
     void getSettings().then((settings) => {
@@ -463,7 +472,11 @@ function onKeydown(event: KeyboardEvent) {
       <div class="body">
         <LeftMenu :active="activeMenu" @action="onMenu" />
         <div class="content">
-          <HistoryList v-if="view === 'history'" @select="openHistorySession" />
+          <HistoryList
+            v-if="view === 'history'"
+            @select="openHistorySession"
+            @deleted="onSessionDeleted"
+          />
           <template v-else>
             <div ref="chatArea" class="chat-area">
               <template v-if="!messages.length">

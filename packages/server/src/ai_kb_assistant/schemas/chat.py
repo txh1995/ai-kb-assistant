@@ -7,10 +7,16 @@ from pydantic import BaseModel, Field
 
 class ChatRequest(BaseModel):
     session_id: str | None = None
-    message: str = Field(min_length=1)
-    provider: Literal["local", "official"] = "local"
-    model: str | None = None
+    content: str = Field(min_length=1)
+    context: str | None = None
     deep_thinking: bool = False
+    web_search: bool = False
+    model: str | None = None
+    provider: Literal["local", "official"] | None = None
+
+
+class StopRequest(BaseModel):
+    session_id: str
 
 
 class ChatAck(BaseModel):

@@ -1,19 +1,35 @@
 """应用骨架与设置持久化冒烟测试。"""
 
+import asyncio
 import json
 import unittest
 import urllib.error
 from unittest.mock import patch
 
 from fastapi import HTTPException
+from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, Session, create_engine, select
 
 from ai_kb_assistant.api.app import RELEASES_API, app, health, latest_release
+from ai_kb_assistant.api.routers import chat as chat_router
 from ai_kb_assistant.api.routers.chat import list_models, provider_models
+from ai_kb_assistant.api.routers.sessions import (
+    create_session,
+    delete_session,
+    get_session_detail,
+    list_sessions,
+    update_session,
+)
 from ai_kb_assistant.config import Settings as ServerSettings
 from ai_kb_assistant.core.settings import load_settings, reset_settings, save_settings
 from ai_kb_assistant.db import models  # noqa: F401  注册表结构
-from ai_kb_assistant.schemas import ModelRead
+from ai_kb_assistant.schemas import (
+    ChatRequest,
+    ModelRead,
+    SessionCreate,
+    SessionUpdate,
+    StopRequest,
+)
 from ai_kb_assistant.schemas.settings import SettingsWrite
 
 PASSPHRASE = "test-token"
@@ -466,6 +482,124 @@ class SystemInfoTestCase(unittest.TestCase):
             no_release = latest_release()
         self.assertIsNone(no_release["version"])
         self.assertEqual(no_release["reason"], "no_releases")
+
+
+class SessionAndChatTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        SQLModel.metadata.create_all(self.engine)
+        self.session = Session(self.engine)
+        save_settings(
+            self.session,
+            SettingsWrite(
+                general={
+                    "providers": [
+                        {
+                            "id": "local-default",
+                            "type": "local",
+                            "name": "本地 Ollama",
+                            "baseUrl": "http://127.0.0.1:11434/v1",
+                            "model": "deepseek-chat",
+                        }
+                    ]
+                },
+                model={
+                    "model": "deepseek-chat",
+                    "reasoningLevel": "关闭",
+                    "configs": [
+                        {
+                            "id": "model-default",
+                            "model": "deepseek-chat",
+                            "reasoningLevel": "关闭",
+                        }
+                    ],
+                },
+                shortcuts=[],
+            ),
+            PASSPHRASE,
+        )
+
+    def tearDown(self) -> None:
+        self.session.close()
+        self.engine.dispose()
+
+    @staticmethod
+    async def _collect(body_iterator: object) -> list[str]:
+        return [chunk async for chunk in body_iterator]  # type: ignore[attr-defined]
+
+    def test_session_crud(self) -> None:
+        created = create_session(
+            SessionCreate(title="测试会话", model="deepseek-chat"),
+            db=self.session,
+        )
+        self.assertEqual(created.title, "测试会话")
+        self.assertEqual(len(list_sessions(keyword="测试", db=self.session)), 1)
+        self.assertEqual(len(list_sessions(keyword="不存在", db=self.session)), 0)
+
+        updated = update_session(
+            created.id,
+            SessionUpdate(title="改名后的会话"),
+            db=self.session,
+        )
+        self.assertEqual(updated.title, "改名后的会话")
+        detail = get_session_detail(created.id, db=self.session)
+        self.assertEqual(detail.session.title, "改名后的会话")
+        self.assertEqual(detail.messages, [])
+
+        delete_session(created.id, db=self.session)
+        self.assertEqual(list_sessions(db=self.session), [])
+
+    def test_chat_completions_persists_messages(self) -> None:
+        with (
+            patch.object(chat_router, "engine", self.engine),
+            patch.object(
+                chat_router,
+                "_iter_upstream",
+                return_value=iter([("你好", "", None), ("世界", "", None)]),
+            ),
+        ):
+            response = chat_router.chat_completions(
+                ChatRequest(content="hi", provider="local"),
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+            chunks = asyncio.run(self._collect(response.body_iterator))
+
+        joined = "".join(chunks)
+        self.assertIn('"type": "delta"', joined)
+        self.assertIn('"type": "done"', joined)
+        saved = list_sessions(db=self.session)
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0].title, "hi")
+        detail = get_session_detail(saved[0].id, db=self.session)
+        self.assertEqual([m.content for m in detail.messages], ["hi", "你好世界"])
+        self.assertEqual([m.status for m in detail.messages], ["done", "done"])
+
+    def test_stop_chat_marks_assistant_stopped(self) -> None:
+        session_id = "stop-session"
+        chat_router.stop_chat(StopRequest(session_id=session_id))
+        with (
+            patch.object(chat_router, "engine", self.engine),
+            patch.object(
+                chat_router,
+                "_iter_upstream",
+                return_value=iter([("不应输出", "", None)]),
+            ),
+        ):
+            response = chat_router.chat_completions(
+                ChatRequest(content="hi", session_id=session_id, provider="local"),
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+            chunks = asyncio.run(self._collect(response.body_iterator))
+
+        self.assertNotIn("不应输出", "".join(chunks))
+        detail = get_session_detail(session_id, db=self.session)
+        self.assertEqual(detail.messages[-1].status, "stopped")
 
 
 if __name__ == "__main__":

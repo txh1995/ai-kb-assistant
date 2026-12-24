@@ -1,7 +1,7 @@
 """Pydantic 请求/响应模型。"""
 
 from .billing import BillingSummary
-from .chat import ChatAck, ChatRequest, ModelRead
+from .chat import ChatAck, ChatRequest, ModelRead, StopRequest
 from .session import MessageRead, SessionCreate, SessionDetail, SessionRead, SessionUpdate
 from .settings import (
     GeneralSettingsRead,
@@ -37,6 +37,7 @@ __all__ = [
     "SettingsRead",
     "SettingsWrite",
     "ShortcutBindingRead",
+    "StopRequest",
     "TranslateRequest",
     "TranslateResponse",
 ]

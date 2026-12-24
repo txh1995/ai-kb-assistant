@@ -1,17 +1,24 @@
-"""聊天路由：模型清单与 SSE 流式输出、停止生成（流式部分待实现）。"""
+"""聊天路由：模型清单、SSE 流式对话与停止生成。"""
 
 import json
+import threading
+import urllib.error
 import urllib.request
-from typing import Annotated
+import uuid
+from typing import Annotated, Any, Iterator
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from sqlmodel import Session as DBSession
+from sqlmodel import col, select
 
 from ...config import Settings, get_settings
 from ...core.settings import load_settings
-from ...db.session import get_session
-from ...schemas import ModelRead
+from ...db.models import Message, SessionModel, utcnow
+from ...db.session import engine, get_session
+from ...schemas import ChatRequest, ModelRead, StopRequest
 from ..deps import verify_api_token
+from .billing import record_usage
 
 router = APIRouter(prefix="/chat", tags=["chat"], dependencies=[Depends(verify_api_token)])
 
@@ -199,3 +206,230 @@ def list_models(
             )
 
     return result
+
+
+_stopped_sessions: set[str] = set()
+_stop_lock = threading.Lock()
+
+
+def _sse(event: dict[str, Any]) -> str:
+    return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+
+def _iter_upstream(
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    anthropic: bool = False,
+) -> Iterator[tuple[str, str, dict[str, Any] | None]]:
+    """解析上游 SSE 流，产出 (正文增量, 思考增量, 用量)。"""
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", **headers},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=120) as response:
+        for raw in response:
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line or line.startswith(":") or not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                body = json.loads(data)
+            except ValueError:
+                continue
+            if anthropic:
+                delta = body.get("delta") or {}
+                if body.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
+                    yield str(delta.get("text", "")), "", None
+                elif (
+                    body.get("type") == "content_block_delta"
+                    and delta.get("type") == "thinking_delta"
+                ):
+                    yield "", str(delta.get("thinking", "")), None
+                elif body.get("type") == "message_delta":
+                    yield "", "", body.get("usage")
+                continue
+            choices = body.get("choices") or []
+            if choices:
+                delta = choices[0].get("delta") or {}
+                text = delta.get("content") or ""
+                reasoning = delta.get("reasoning_content") or ""
+                if text or reasoning:
+                    yield str(text), str(reasoning), body.get("usage")
+            elif body.get("usage"):
+                yield "", "", body.get("usage")
+
+
+@router.post("/completions")
+def chat_completions(
+    payload: ChatRequest,
+    db: DBSession = Depends(get_session),
+    config: Settings = Depends(get_settings),
+) -> StreamingResponse:
+    """流式对话：保存用户与助手消息，按 SSE 协议输出 delta / reasoning / error / done。"""
+    settings = load_settings(db, config.api_token)
+    providers = settings.general.providers
+    session_row = db.get(SessionModel, payload.session_id) if payload.session_id else None
+    if session_row is None:
+        session_row = SessionModel(
+            id=payload.session_id or str(uuid.uuid4()),
+            title=payload.content[:40],
+            model=payload.model or settings.model.model,
+        )
+        db.add(session_row)
+        db.commit()
+        db.refresh(session_row)
+
+    if session_row.title in ("新会话", ""):
+        session_row.title = payload.content[:40]
+    if not session_row.summary:
+        session_row.summary = payload.content[:120]
+
+    chosen = (
+        next((p for p in providers if p.model == payload.model), None) if payload.model else None
+    )
+    if chosen is None:
+        chosen = next((p for p in providers if p.type == payload.provider), None) or providers[0]
+    model = payload.model or chosen.model or settings.model.model
+    session_row.model = model
+    session_row.updated_at = utcnow()
+    db.add(session_row)
+    db.commit()
+
+    user_id = str(uuid.uuid4())
+    assistant_id = str(uuid.uuid4())
+    session_id = session_row.id
+    db.add(
+        Message(
+            id=user_id,
+            session_id=session_id,
+            role="user",
+            content=payload.content,
+            status="done",
+        )
+    )
+    db.add(
+        Message(
+            id=assistant_id,
+            session_id=session_id,
+            role="assistant",
+            content="",
+            reasoning="",
+            status="streaming",
+        )
+    )
+    db.commit()
+
+    history = db.exec(
+        select(Message)
+        .where(Message.session_id == session_id)
+        .order_by(col(Message.created_at).asc())
+    ).all()
+    system_parts = ["请进行深入思考后作答。"] if payload.deep_thinking else []
+    messages: list[dict[str, str]] = []
+    for item in history:
+        if item.id in (user_id, assistant_id) or not item.content or item.status == "error":
+            continue
+        if item.role == "system":
+            system_parts.append(item.content)
+        else:
+            messages.append(
+                {
+                    "role": item.role if item.role in ("user", "assistant") else "user",
+                    "content": item.content,
+                }
+            )
+    messages.append({"role": "user", "content": payload.content})
+
+    base_url = chosen.baseUrl.rstrip("/")
+    api_key = chosen.apiKey or (config.deepseek_api_key if chosen.type == "official" else "ollama")
+    anthropic = "api.anthropic.com" in base_url
+    url = f"{base_url}/messages" if anthropic else f"{base_url}/chat/completions"
+    headers = (
+        {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
+        if anthropic
+        else {"Authorization": f"Bearer {api_key}"}
+    )
+    if anthropic:
+        upstream: dict[str, Any] = {
+            "model": model,
+            "max_tokens": 4096,
+            "stream": True,
+            "messages": messages,
+        }
+        if system_parts:
+            upstream["system"] = "\n".join(system_parts)
+    else:
+        upstream = {
+            "model": model,
+            "stream": True,
+            "messages": (
+                [{"role": "system", "content": "\n".join(system_parts)}] if system_parts else []
+            )
+            + messages,
+        }
+    provider_name = chosen.name
+    provider_type = chosen.type
+
+    def event_stream() -> Iterator[str]:
+        content = ""
+        reasoning = ""
+        usage: dict[str, Any] | None = None
+        result_status = "done"
+        error_message = ""
+        try:
+            if not base_url or (provider_type == "official" and not api_key):
+                raise RuntimeError("未配置该提供方的 API 地址或 API Key")
+            for text, thought, chunk_usage in _iter_upstream(url, headers, upstream, anthropic):
+                with _stop_lock:
+                    stopped = session_id in _stopped_sessions
+                if stopped:
+                    with _stop_lock:
+                        _stopped_sessions.discard(session_id)
+                    result_status = "stopped"
+                    break
+                if text:
+                    content += text
+                    yield _sse({"type": "delta", "text": text})
+                if thought:
+                    reasoning += thought
+                    yield _sse({"type": "reasoning", "text": thought})
+                if chunk_usage:
+                    usage = chunk_usage
+        except (urllib.error.URLError, OSError, ValueError, RuntimeError) as exc:
+            result_status = "error"
+            error_message = str(exc)
+            yield _sse({"type": "error", "code": "MODEL_UNAVAILABLE", "message": error_message})
+
+        with DBSession(engine) as stream_db:
+            row = stream_db.get(Message, assistant_id)
+            if row:
+                row.content = content or (
+                    f"生成失败：{error_message}" if result_status == "error" else ""
+                )
+                row.reasoning = reasoning or None
+                row.status = result_status
+                stream_db.add(row)
+            session_update = stream_db.get(SessionModel, session_id)
+            if session_update:
+                session_update.updated_at = utcnow()
+                stream_db.add(session_update)
+            stream_db.commit()
+            if provider_type == "official" and usage:
+                prompt = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+                completion = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+                record_usage(stream_db, provider_name, model, prompt, completion)
+        yield _sse({"type": "done", "usage": usage})
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@router.post("/stop")
+def stop_chat(payload: StopRequest) -> dict[str, bool]:
+    with _stop_lock:
+        _stopped_sessions.add(payload.session_id)
+    return {"stopped": True}

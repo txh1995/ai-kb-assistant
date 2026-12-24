@@ -4,11 +4,19 @@ import AppIcon from './AppIcon.vue';
 import { api } from '../lib/api';
 import type { Session } from '@ai-kb-assistant/shared';
 
-const emit = defineEmits<{ (e: 'select', session: Session): void }>();
+const emit = defineEmits<{
+  (e: 'select', session: Session): void;
+  (e: 'deleted', sessionId: string): void;
+  (e: 'updated', session: Session): void;
+}>();
 
 const sessions = ref<Session[]>([]);
 const keyword = ref('');
 const loading = ref(true);
+const error = ref('');
+const editingId = ref('');
+const editingTitle = ref('');
+const busyId = ref('');
 
 const groups = computed(() => {
   const now = new Date();
@@ -32,14 +40,22 @@ const groups = computed(() => {
   return result.filter((g) => g.items.length);
 });
 
-onMounted(async () => {
+async function reload() {
+  loading.value = true;
+  error.value = '';
   try {
     sessions.value = await api.listSessions();
-  } catch {
+  } catch (e) {
     sessions.value = [];
+    error.value = (e as Error).message;
+  } finally {
+    loading.value = false;
   }
-  loading.value = false;
-});
+}
+
+onMounted(reload);
+
+defineExpose({ reload });
 
 function formatTime(iso: string): string {
   const d = new Date(iso);
@@ -51,6 +67,46 @@ function formatTime(iso: string): string {
   if (d.getTime() >= yesterday) return `昨天 ${hhmm}`;
   return `${d.getMonth() + 1}月${d.getDate()}日`;
 }
+
+function startRename(session: Session) {
+  editingId.value = session.id;
+  editingTitle.value = session.title;
+}
+
+async function commitRename(session: Session) {
+  const title = editingTitle.value.trim();
+  editingId.value = '';
+  if (!title || title === session.title) return;
+  busyId.value = session.id;
+  try {
+    const updated = await api.updateSession(session.id, { title });
+    session.title = updated.title;
+    session.updatedAt = updated.updatedAt;
+    emit('updated', session);
+  } catch (e) {
+    error.value = `重命名失败：${(e as Error).message}`;
+  } finally {
+    busyId.value = '';
+  }
+}
+
+function cancelRename() {
+  editingId.value = '';
+}
+
+async function removeSession(session: Session) {
+  if (busyId.value) return;
+  busyId.value = session.id;
+  try {
+    await api.deleteSession(session.id);
+    sessions.value = sessions.value.filter((item) => item.id !== session.id);
+    emit('deleted', session.id);
+  } catch (e) {
+    error.value = `删除失败：${(e as Error).message}`;
+  } finally {
+    busyId.value = '';
+  }
+}
 </script>
 
 <template>
@@ -60,16 +116,53 @@ function formatTime(iso: string): string {
       <input v-model="keyword" placeholder="搜索历史会话" />
     </div>
 
+    <div v-if="error" class="history-error">{{ error }}</div>
     <div v-if="loading" class="empty">加载中…</div>
     <div v-else-if="!groups.length" class="empty">暂无历史会话</div>
 
     <section v-for="group in groups" :key="group.label" class="group">
       <h3 class="group-title">{{ group.label }}</h3>
-      <button v-for="s in group.items" :key="s.id" class="session-item" @click="emit('select', s)">
-        <span class="session-title">{{ s.title }}</span>
-        <span class="session-summary">{{ s.summary ?? '暂无摘要' }}</span>
-        <span class="session-time">{{ formatTime(s.updatedAt) }}</span>
-      </button>
+      <div v-for="s in group.items" :key="s.id" class="session-item">
+        <template v-if="editingId === s.id">
+          <input
+            v-model="editingTitle"
+            class="rename-input"
+            aria-label="会话标题"
+            autofocus
+            @click.stop
+            @keydown.enter.prevent="commitRename(s)"
+            @keydown.esc.prevent="cancelRename"
+            @blur="commitRename(s)"
+          />
+        </template>
+        <template v-else>
+          <button class="session-main" @click="emit('select', s)">
+            <span class="session-title">{{ s.title }}</span>
+            <span class="session-summary">{{ s.summary ?? '暂无摘要' }}</span>
+          </button>
+          <span class="session-time">{{ formatTime(s.updatedAt) }}</span>
+          <div class="session-actions">
+            <button
+              type="button"
+              class="session-action"
+              title="重命名"
+              :disabled="busyId === s.id"
+              @click.stop="startRename(s)"
+            >
+              <AppIcon name="edit" :size="12" />
+            </button>
+            <button
+              type="button"
+              class="session-action danger"
+              title="删除会话"
+              :disabled="busyId === s.id"
+              @click.stop="removeSession(s)"
+            >
+              <AppIcon name="close" :size="12" />
+            </button>
+          </div>
+        </template>
+      </div>
     </section>
   </div>
 </template>
@@ -89,12 +182,13 @@ function formatTime(iso: string): string {
   gap: 8px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: #f1f4f6;
-  color: #8a97a6;
+  background: var(--color-bg);
+  color: var(--color-muted);
   flex-shrink: 0;
 }
 .search-box input {
   flex: 1;
+  min-width: 0;
   border: none;
   outline: none;
   background: transparent;
@@ -102,45 +196,60 @@ function formatTime(iso: string): string {
   font-size: 13px;
 }
 .search-box input::placeholder {
-  color: #9aa5b1;
+  color: var(--color-muted);
+}
+.history-error {
+  margin-top: 8px;
+  color: var(--color-danger);
+  font-size: 11px;
 }
 .group {
   margin-top: 16px;
 }
 .group-title {
   font-size: 11px;
-  color: #8a97a6;
+  color: var(--color-muted);
   margin: 0 0 8px;
   font-weight: 400;
 }
 .session-item {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  width: 100%;
-  padding: 10px 12px;
   margin-bottom: 8px;
-  text-align: left;
-  border: 1px solid #eef1f4;
+  border: 1px solid var(--color-border);
   border-radius: 8px;
-  background: #f6f8fa;
+  background: var(--color-surface-alt);
   color: var(--color-text);
-  position: relative;
 }
 .session-item:hover {
   border-color: var(--color-primary);
   background: var(--color-surface);
 }
+.session-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 10px 12px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
 .session-title {
   font-size: 13px;
   font-weight: 600;
-  padding-right: 56px;
+  padding-right: 76px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .session-summary {
-  color: #8a97a6;
+  color: var(--color-muted);
   font-size: 11px;
   line-height: 1.5;
-  padding-right: 56px;
+  padding-right: 12px;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -150,12 +259,57 @@ function formatTime(iso: string): string {
   position: absolute;
   right: 12px;
   top: 10px;
-  color: #9aa5b1;
+  color: var(--color-muted);
   font-size: 11px;
+}
+.session-actions {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.session-item:hover .session-actions,
+.session-item:focus-within .session-actions {
+  opacity: 1;
+}
+.session-action {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+}
+.session-action:hover {
+  color: var(--color-primary);
+  border-color: var(--color-primary);
+}
+.session-action.danger:hover {
+  color: var(--color-danger);
+  border-color: var(--color-danger);
+}
+.session-action:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.rename-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 13px;
 }
 .empty {
   text-align: center;
-  color: #8a97a6;
+  color: var(--color-muted);
   font-size: 12px;
   padding: 40px 0;
 }

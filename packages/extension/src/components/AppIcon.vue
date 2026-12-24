@@ -37,6 +37,7 @@ const props = defineProps<{
     | 'coin'
     | 'wand'
     | 'file'
+    | 'edit'
     | 'close';
   size?: number;
 }>();
@@ -81,6 +82,7 @@ const paths: Record<string, string> = {
   coin: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9 8l3 4 3-4M12 12v5M9.5 13h5M9.5 15.5h5',
   wand: 'M5 19l10-10M13 7l4 4M17 3l.7 1.7L19.5 5.5l-1.8.7L17 8l-.7-1.8-1.8-.7 1.8-.7L17 3zM6 3l.4 1.1 1.1.4-1.1.4L6 6l-.4-1.1L4.5 4.5l1.1-.4L6 3z',
   file: 'M7 3h7l4 4v14H7zM14 3v5h5M10 12h5M10 16h5',
+  edit: 'M4 20h4L20 8l-4-4L4 16v4zM14 6l4 4',
   close: 'M6 6l12 12M18 6L6 18',
 };
 </script>
