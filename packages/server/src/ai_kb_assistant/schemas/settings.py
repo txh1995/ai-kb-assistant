@@ -28,6 +28,7 @@ class ProviderRead(BaseModel):
     name: str
     baseUrl: str
     model: str
+    apiKey: str | None = None
     apiKeyMasked: str | None = None
 
 

@@ -79,6 +79,42 @@ function mergeSettings(raw: Partial<Settings>, token: string): Settings {
   };
 }
 
+/** 后端数据库尚未保存过自定义内容时，返回值与后端默认一致。 */
+function isDefaultLikeBackend(remote: Settings): boolean {
+  const def = DEFAULT_SETTINGS;
+  const provider = remote.general.providers[0];
+  return (
+    remote.general.providers.length === 1 &&
+    provider?.id === def.general.providers[0]?.id &&
+    provider?.name === def.general.providers[0]?.name &&
+    provider?.baseUrl === def.general.providers[0]?.baseUrl &&
+    remote.general.wordSelectionAssistant === def.general.wordSelectionAssistant &&
+    remote.model.model === def.model.model &&
+    remote.model.reasoningLevel === def.model.reasoningLevel &&
+    remote.model.configs.length === 1 &&
+    remote.theme === def.theme &&
+    remote.shortcuts.every((item, index) => item.binding === def.shortcuts[index]?.binding)
+  );
+}
+
+/** 本地缓存是否存在用户自定义内容，用于首次从浏览器存储迁移到后端。 */
+function hasCustomLocalSettings(cached: Partial<Settings> | null): boolean {
+  if (!cached?.general?.providers?.length) return false;
+  const def = DEFAULT_SETTINGS;
+  const provider = cached.general.providers[0];
+  return (
+    cached.general.providers.length > 1 ||
+    provider?.name !== def.general.providers[0]?.name ||
+    provider?.baseUrl !== def.general.providers[0]?.baseUrl ||
+    Boolean(provider?.apiKeyMasked) ||
+    cached.general.wordSelectionAssistant === false ||
+    (cached.model?.configs?.length ?? 0) > 1 ||
+    Boolean(cached.model?.configs?.some((item) => item.model !== def.model.model)) ||
+    cached.shortcuts?.some((item, index) => item.binding !== def.shortcuts[index]?.binding) ||
+    cached.theme === 'dark'
+  );
+}
+
 async function readCache(): Promise<Partial<Settings>> {
   const stored = await browser.storage.local.get(CACHE_KEY);
   return stripPlainKeys(mergeSettings((stored[CACHE_KEY] as Partial<Settings>) ?? {}, ''));
@@ -96,30 +132,47 @@ export async function getApiToken(): Promise<string> {
   return cached.apiToken || DEFAULT_SETTINGS.apiToken;
 }
 
-/** 读取设置：优先后端，后端不可用时回退本地缓存。 */
+/** 读取设置：优先后端；首次使用时把本地旧配置迁移到后端；后端不可用则回退缓存。 */
 export async function getSettings(): Promise<Settings> {
   const token = await getApiToken();
+  const cached = await readCache();
   try {
-    const remote = await api.getSettings();
+    let remote = await api.getSettings();
+    if (isDefaultLikeBackend(remote) && hasCustomLocalSettings(cached)) {
+      remote = await api.saveSettings(mergeSettings(cached, token));
+    }
     const merged = mergeSettings(remote, token);
     await writeCache(merged);
     return merged;
   } catch {
-    return mergeSettings(await readCache(), token);
+    return mergeSettings(cached, token);
   }
 }
 
-/** 保存设置到后端，成功后再更新缓存并清除明文密钥。 */
-export async function saveSettings(settings: Settings): Promise<void> {
+/** 保存设置到后端，成功后再更新本地令牌与缓存，返回后端真实持久化的设置。 */
+export async function saveSettings(settings: Settings): Promise<Settings> {
   const token = settings.apiToken?.trim() || (await getApiToken());
-  await browser.storage.local.set({ [TOKEN_KEY]: token });
   const payload = mergeSettings(settings, token);
-  const remote = await api.saveSettings(payload);
-  await writeCache(mergeSettings(remote, token));
+  let remote: Settings;
+  try {
+    remote = await api.saveSettings(payload);
+  } catch (e) {
+    const message = (e as Error).message;
+    if (message.includes('UNAUTHORIZED')) {
+      throw new Error('保存失败：设置页中的 API Token 与本地后端 .env 中的 API_TOKEN 不一致', {
+        cause: e,
+      });
+    }
+    throw e;
+  }
+  await browser.storage.local.set({ [TOKEN_KEY]: token });
+  const merged = mergeSettings(remote, token);
+  await writeCache(merged);
   settings.general.providers.forEach((provider) => {
     delete provider.apiKey;
   });
   settings.apiToken = token;
+  return merged;
 }
 
 export async function resetSettings(scope?: keyof Settings): Promise<Settings> {

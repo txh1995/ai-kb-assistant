@@ -60,6 +60,16 @@ def _set_setting(session: Session, key: str, value: str) -> None:
         session.add(Setting(key=key, value=value))
 
 
+def _plain_existing(encrypted: str | None, passphrase: str) -> str:
+    """解密已保存密钥，供本地授权扩展回显到输入框。"""
+    if not encrypted:
+        return ""
+    try:
+        return decrypt_secret(encrypted, passphrase)
+    except ValueError:
+        return ""
+
+
 def _mask_existing(encrypted: str | None, passphrase: str) -> str:
     if not encrypted:
         return ""
@@ -78,6 +88,7 @@ def load_settings(session: Session, passphrase: str) -> SettingsRead:
             name=row.name,
             baseUrl=row.base_url,
             model=row.model,
+            apiKey=_plain_existing(row.api_key_enc, passphrase),
             apiKeyMasked=_mask_existing(row.api_key_enc, passphrase),
         )
         for row in rows
@@ -121,10 +132,8 @@ def save_settings(session: Session, payload: SettingsWrite, passphrase: str) -> 
 
     for provider in payload.general.providers:
         encrypted = existing.get(provider.id)
-        if provider.apiKey:
-            mask = _mask_existing(encrypted, passphrase)
-            if provider.apiKey != mask:
-                encrypted = encrypt_secret(provider.apiKey, passphrase)
+        if provider.apiKey and provider.apiKey != _plain_existing(encrypted, passphrase):
+            encrypted = encrypt_secret(provider.apiKey, passphrase)
         session.add(
             ApiProvider(
                 id=provider.id,
@@ -193,6 +202,7 @@ def add_provider(
             name=item.name,
             baseUrl=item.baseUrl,
             model=item.model,
+            apiKey=item.apiKey,
         )
         for item in current.general.providers
     ]
@@ -213,7 +223,7 @@ def add_provider(
                 "providers": providers,
                 "wordSelectionAssistant": current.general.wordSelectionAssistant,
             },
-            model=current.model,
+            model=current.model.model_dump(),
             shortcuts=current.shortcuts,
             theme=current.theme,
         ),

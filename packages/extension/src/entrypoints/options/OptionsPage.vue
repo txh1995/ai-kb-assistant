@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import AppIcon from '../../components/AppIcon.vue';
 import { api } from '../../lib/api';
 import { getSettings, saveSettings, resetSettings } from '../../lib/storage';
@@ -46,17 +46,30 @@ const modelOptions = computed(() => {
   return Array.from(new Set(['DeepSeek-', 'deepseek-chat', 'deepseek-reasoner', ...values]));
 });
 
-onMounted(async () => {
-  settings.value = await getSettings();
-  selectedProviderId.value = settings.value.general.providers[0]?.id ?? '';
-  const currentModel = settings.value.model;
-  selectedModelConfigId.value =
-    currentModel.configs.find(
-      (item) =>
-        item.model === currentModel.model && item.reasoningLevel === currentModel.reasoningLevel,
-    )?.id ??
-    currentModel.configs[0]?.id ??
+/** 每次进入设置页、切换分区或保存后都从后端重新拉取已保存的数据。 */
+async function refreshSettings() {
+  const loaded = await getSettings();
+  settings.value = loaded;
+  selectedProviderId.value =
+    loaded.general.providers.find((p) => p.id === selectedProviderId.value)?.id ??
+    loaded.general.providers[0]?.id ??
     '';
+  selectedModelConfigId.value =
+    loaded.model.configs.find(
+      (item) =>
+        item.model === loaded.model.model && item.reasoningLevel === loaded.model.reasoningLevel,
+    )?.id ??
+    loaded.model.configs[0]?.id ??
+    '';
+  applyTheme(loaded.theme);
+}
+
+watch(active, () => {
+  void refreshSettings();
+});
+
+onMounted(async () => {
+  await refreshSettings();
   try {
     billing.value = await api.billing();
   } catch {
@@ -75,7 +88,7 @@ async function save() {
   saveError.value = '';
   try {
     await saveSettings(settings.value);
-    applyTheme(settings.value.theme);
+    await refreshSettings();
     saved.value = true;
     setTimeout(() => (saved.value = false), 1500);
   } catch (e) {
@@ -86,8 +99,8 @@ async function save() {
 async function reset() {
   saveError.value = '';
   try {
-    settings.value = await resetSettings();
-    applyTheme(settings.value.theme);
+    await resetSettings();
+    await refreshSettings();
   } catch (e) {
     saveError.value = (e as Error).message;
   }
@@ -218,6 +231,7 @@ async function startCapture(action: string) {
 
     try {
       await saveSettings(settings.value);
+      await refreshSettings();
       saveError.value = '';
     } catch (e) {
       saveError.value = (e as Error).message;
@@ -339,7 +353,7 @@ const shortcutLabels: Record<string, string> = {
                     v-model="p.apiKey"
                     :type="showKey ? 'text' : 'password'"
                     aria-label="API Key"
-                    :placeholder="p.apiKeyMasked ? `已保存：${p.apiKeyMasked}` : '输入 API Key'"
+                    placeholder="输入 API Key"
                     autocomplete="off"
                   />
                   <button
@@ -361,7 +375,7 @@ const shortcutLabels: Record<string, string> = {
                 </div>
               </div>
 
-              <p class="hint">密钥加密保存在本地后端，前端仅显示掩码，留空表示不修改</p>
+              <p class="hint">密钥加密保存在本地后端并回显到输入框，留空表示不修改</p>
             </div>
 
             <!-- 功能开关 -->

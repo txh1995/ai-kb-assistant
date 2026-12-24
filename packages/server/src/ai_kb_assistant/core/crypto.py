@@ -55,7 +55,7 @@ def decrypt_secret(payload: str, passphrase: str) -> str:
 
 
 def mask_secret(plain: str) -> str:
-    """生成前端可展示的掩码，绝不返回明文。"""
+    """生成密钥掩码，仅用于摘要展示。"""
     if not plain:
         return ""
     if len(plain) <= 4:
