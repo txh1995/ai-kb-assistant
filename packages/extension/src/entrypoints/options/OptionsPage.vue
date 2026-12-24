@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, nextTick, watch, onMounted, onUnmounted } from 'vue';
+import { browser } from 'wxt/browser';
 import AppIcon from '../../components/AppIcon.vue';
 import ModelIcon from '../../components/ModelIcon.vue';
 import {
@@ -20,6 +21,10 @@ import type {
   ProviderType,
   ModelConfig,
 } from '@ai-kb-assistant/shared';
+
+const REPOSITORY_URL = 'https://github.com/txh1995/ai-kb-assistant';
+const RELEASES_URL = `${REPOSITORY_URL}/releases`;
+const extensionVersion = browser.runtime.getManifest().version;
 
 type Section = 'general' | 'model' | 'billing' | 'shortcuts' | 'about';
 const sections: {
@@ -157,14 +162,74 @@ async function loadBilling() {
   }
 }
 
+const backendVersion = ref('');
+const backendOnline = ref(false);
+const updateStatus = ref<'idle' | 'checking' | 'up-to-date' | 'available' | 'error'>('idle');
+const updateMessage = ref('');
+const latestVersion = ref('');
+const releaseUrl = ref(RELEASES_URL);
+
+function compareVersions(a: string, b: string): number {
+  const pa = a.split('.').map((item) => Number(item) || 0);
+  const pb = b.split('.').map((item) => Number(item) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+async function loadAboutInfo() {
+  try {
+    const health = await api.health();
+    backendOnline.value = health.status === 'ok';
+    backendVersion.value = health.version ?? '';
+  } catch {
+    backendOnline.value = false;
+    backendVersion.value = '';
+  }
+}
+
+async function checkUpdate() {
+  updateStatus.value = 'checking';
+  updateMessage.value = '正在检查最新版本…';
+  try {
+    const info = await api.latestRelease();
+    releaseUrl.value = info.url || RELEASES_URL;
+    latestVersion.value = info.version ?? '';
+    if (!info.version) {
+      if (info.reason === 'no_releases') {
+        updateStatus.value = 'idle';
+        updateMessage.value = `仓库尚未发布正式版本，当前为 v${extensionVersion}`;
+      } else {
+        updateStatus.value = 'error';
+        updateMessage.value = '暂时无法连接更新服务，请稍后重试';
+      }
+      return;
+    }
+    if (compareVersions(info.version, extensionVersion) > 0) {
+      updateStatus.value = 'available';
+      updateMessage.value = `发现新版本 v${info.version}，当前为 v${extensionVersion}`;
+    } else {
+      updateStatus.value = 'up-to-date';
+      updateMessage.value = `当前已是最新版本 v${extensionVersion}`;
+    }
+  } catch (e) {
+    updateStatus.value = 'error';
+    updateMessage.value = `检查失败：${(e as Error).message}`;
+  }
+}
+
 watch(active, (next) => {
   void refreshSettings();
   if (next === 'billing') void loadBilling();
+  if (next === 'about') void loadAboutInfo();
 });
 
 onMounted(async () => {
   await refreshSettings();
   await loadBilling();
+  if (active.value === 'about') void loadAboutInfo();
   document.addEventListener('click', handleDocumentClick);
   stopShortcuts = startShortcutListener(() =>
     capturing.value ? [] : (settings.value?.shortcuts ?? []),
@@ -600,13 +665,6 @@ function closePage() {
   // 嵌入侧边栏时由父组件切回主视图；独立 options 标签页则关闭自己
   if (props.embedded) emit('back');
   else window.close();
-}
-
-const REPOSITORY_URL = 'https://github.com/txh1995/ai-kb-assistant';
-const RELEASES_URL = `${REPOSITORY_URL}/releases`;
-
-function openReleases() {
-  window.open(RELEASES_URL, '_blank', 'noopener,noreferrer');
 }
 
 const shortcutLabels: Record<string, string> = {
@@ -1141,25 +1199,47 @@ const shortcutLabels: Record<string, string> = {
             <div class="about-brand">
               <div class="about-logo"><AppIcon name="wand" :size="24" /></div>
               <h3 class="about-product">AI Assistant</h3>
-              <p class="about-version">v1.2.0</p>
+              <p class="about-version">v{{ extensionVersion }}</p>
               <p class="about-desc">
-                浏览器侧边栏 AI 助手，支持网页总结、截图取字/翻译与浏览器操控，可接入本地模型或官方
+                浏览器侧边栏 AI
+                助手，支持网页总结、截图取字/翻译、多模型接入与自定义快捷键，可连接本地模型或官方
                 API
               </p>
             </div>
 
             <div class="about-info-card">
               <div class="about-version-row">
-                <strong>当前版本 v1.2.0</strong>
-                <button class="primary-btn" @click="openReleases">检查更新</button>
+                <strong>当前版本 v{{ extensionVersion }}</strong>
+                <button
+                  class="primary-btn about-update-btn"
+                  :disabled="updateStatus === 'checking'"
+                  @click="checkUpdate"
+                >
+                  <span v-if="updateStatus === 'checking'" class="about-spinner" />
+                  {{ updateStatus === 'checking' ? '检查中…' : '检查更新' }}
+                </button>
               </div>
-              <a class="about-link" :href="RELEASES_URL" target="_blank" rel="noreferrer">
+              <p v-if="updateMessage" class="about-update-msg" :class="updateStatus">
+                {{ updateMessage }}
+              </p>
+              <a class="about-link" :href="releaseUrl" target="_blank" rel="noreferrer">
                 <AppIcon name="link" :size="12" />
                 <span>github.com/txh1995/ai-kb-assistant/releases</span>
               </a>
             </div>
 
             <div class="about-info-card">
+              <div class="about-row">
+                <span>本地后端</span>
+                <strong class="about-status" :class="{ online: backendOnline }">
+                  <span class="status-dot" :class="{ online: backendOnline }" />
+                  {{
+                    backendOnline
+                      ? `已连接${backendVersion ? ` · v${backendVersion}` : ''}`
+                      : '未连接'
+                  }}
+                </strong>
+              </div>
               <div class="about-row">
                 <span>开发者</span>
                 <strong>txh</strong>
@@ -1171,6 +1251,19 @@ const shortcutLabels: Record<string, string> = {
                   <span>github.com/txh1995/ai-kb-assistant</span>
                 </a>
               </div>
+            </div>
+
+            <div class="about-info-card">
+              <div class="about-section-title">主要功能</div>
+              <ul class="about-features">
+                <li>网页内容总结与划词辅助</li>
+                <li>区域截图提取文字 / 截图翻译</li>
+                <li>本地 Ollama 与主流云端 API 接入</li>
+                <li>会话历史、账单统计与自定义快捷键</li>
+              </ul>
+              <p class="about-privacy">
+                API Key 经加密保存在本地后端，仅由本机扩展访问；数据不上传第三方服务。
+              </p>
             </div>
 
             <p class="about-copyright">© 2026 txh. All rights reserved.</p>
@@ -2240,6 +2333,77 @@ label select:focus {
 }
 .about-home:hover {
   text-decoration: underline;
+}
+.about-update-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.about-update-btn:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+.about-spinner {
+  width: 10px;
+  height: 10px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: about-spin 0.7s linear infinite;
+}
+@keyframes about-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.about-update-msg {
+  margin: 7px 0 0;
+  font-size: 11px;
+  color: var(--color-muted);
+}
+.about-update-msg.available,
+.about-update-msg.up-to-date {
+  color: var(--color-primary);
+}
+.about-update-msg.error {
+  color: var(--color-danger);
+}
+.about-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--color-danger);
+  font-weight: 500;
+}
+.about-status.online {
+  color: var(--color-primary);
+}
+.about-status .status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.about-section-title {
+  margin-bottom: 6px;
+  color: var(--color-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+.about-features {
+  margin: 0;
+  padding-left: 16px;
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1.7;
+}
+.about-privacy {
+  margin: 8px 0 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-muted);
+  font-size: 10px;
+  line-height: 1.5;
 }
 .about-copyright {
   margin: 16px 0 0;

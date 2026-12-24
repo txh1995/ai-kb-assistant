@@ -1,12 +1,14 @@
 """应用骨架与设置持久化冒烟测试。"""
 
+import json
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 from fastapi import HTTPException
 from sqlmodel import SQLModel, Session, create_engine, select
 
-from ai_kb_assistant.api.app import app
+from ai_kb_assistant.api.app import RELEASES_API, app, health, latest_release
 from ai_kb_assistant.api.routers.chat import list_models, provider_models
 from ai_kb_assistant.config import Settings as ServerSettings
 from ai_kb_assistant.core.settings import load_settings, reset_settings, save_settings
@@ -425,6 +427,45 @@ class ShortcutSettingsTestCase(unittest.TestCase):
             "Alt+Shift+T",
             "Alt+Shift+B",
         ])
+
+
+class SystemInfoTestCase(unittest.TestCase):
+    def test_health_returns_version(self) -> None:
+        result = health()
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["version"], app.version)
+
+    def test_latest_release_parses_tag_and_falls_back(self) -> None:
+        class FakeResponse:
+            def __enter__(self) -> "FakeResponse":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return json.dumps(
+                    {"tag_name": "v1.3.0", "html_url": "https://example.com/release"}
+                ).encode("utf-8")
+
+        with patch("ai_kb_assistant.api.app.urllib.request.urlopen", return_value=FakeResponse()):
+            info = latest_release()
+        self.assertEqual(info["version"], "1.3.0")
+        self.assertEqual(info["url"], "https://example.com/release")
+
+        with patch("ai_kb_assistant.api.app.urllib.request.urlopen", side_effect=OSError("offline")):
+            fallback = latest_release()
+        self.assertIsNone(fallback["version"])
+        self.assertEqual(fallback["reason"], "network")
+        self.assertIn("github.com", fallback["url"] or "")
+
+        not_found = urllib.error.HTTPError(
+            RELEASES_API, 404, "Not Found", {}, None  # type: ignore[arg-type]
+        )
+        with patch("ai_kb_assistant.api.app.urllib.request.urlopen", side_effect=not_found):
+            no_release = latest_release()
+        self.assertIsNone(no_release["version"])
+        self.assertEqual(no_release["reason"], "no_releases")
 
 
 if __name__ == "__main__":

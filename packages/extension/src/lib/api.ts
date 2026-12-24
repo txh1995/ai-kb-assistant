@@ -14,10 +14,22 @@ import { callBackground } from './messaging';
 
 export const api = {
   health: () =>
-    callBackground<{ status: string; version: string }>({
+    callBackground<{ status: string; version?: string }>({
       kind: 'api',
       method: 'GET',
       path: '/health',
+    }),
+
+  latestRelease: () =>
+    callBackground<{
+      version: string | null;
+      url: string;
+      publishedAt?: string | null;
+      reason?: string | null;
+    }>({
+      kind: 'api',
+      method: 'GET',
+      path: '/updates/latest',
     }),
 
   listSessions: (keyword?: string, group?: string) => {
