@@ -1,47 +1,79 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { browser } from 'wxt/browser';
 import AppIcon from './AppIcon.vue';
 import ModelIcon from './ModelIcon.vue';
 import { resolveModelIcon } from '../lib/model-icons';
 import { api } from '../lib/api';
 import { getSettings, saveSettings } from '../lib/storage';
 import { applyTheme, nextTheme } from '../lib/theme';
-import type { ProviderType } from '@ai-kb-assistant/shared';
+import type { ProviderType, Settings } from '@ai-kb-assistant/shared';
 
 const emit = defineEmits<{ (e: 'open-settings'): void }>();
 
+interface HeaderModelOption {
+  id: string;
+  provider: ProviderType;
+}
+
 const theme = ref<'light' | 'dark'>('light');
 const currentModel = ref('');
-const models = ref<{ id: string; name: string; reasoning: boolean }[]>([]);
+const configuredModels = ref<HeaderModelOption[]>([]);
 const provider = ref<ProviderType>('local');
 const online = ref(false);
 const copied = ref(false);
 const modelMenuOpen = ref(false);
 
-const modelOptions = computed(() => {
-  const options = [...models.value];
-  if (currentModel.value && !options.some((m) => m.id === currentModel.value)) {
-    options.unshift({ id: currentModel.value, name: currentModel.value, reasoning: false });
-  }
-  return options;
-});
+/** 下拉选项严格来自模型设置中配置过的模型，按配置顺序去重展示。 */
+const modelOptions = computed(() => configuredModels.value);
 
 const currentIcon = computed(() => resolveModelIcon(currentModel.value, provider.value));
+
+function syncFromSettings(settings: Settings) {
+  const providers = settings.general.providers;
+  const seen = new Set<string>();
+  configuredModels.value = settings.model.configs
+    .filter((config) => {
+      if (!config.model || seen.has(config.model)) return false;
+      seen.add(config.model);
+      return true;
+    })
+    .map((config) => ({
+      id: config.model,
+      provider:
+        providers.find((item) => item.id === config.providerId)?.type ??
+        providers[0]?.type ??
+        'local',
+    }));
+
+  const activeConfig = settings.model.configs.find(
+    (item) =>
+      item.model === settings.model.model && item.reasoningLevel === settings.model.reasoningLevel,
+  );
+  provider.value =
+    providers.find((item) => item.id === activeConfig?.providerId)?.type ??
+    providers[0]?.type ??
+    'local';
+}
+
+function handleStorageChanged(changes: Record<string, { newValue?: unknown }>) {
+  if (!changes.settings) return;
+  const settings = changes.settings.newValue as Settings | undefined;
+  if (!settings) return;
+  theme.value = settings.theme;
+  applyTheme(theme.value);
+  currentModel.value = settings.model.model;
+  syncFromSettings(settings);
+}
 
 onMounted(async () => {
   const settings = await getSettings();
   theme.value = settings.theme;
   applyTheme(theme.value);
   currentModel.value = settings.model.model;
-  provider.value = settings.general.providers[0]?.type ?? 'local';
+  syncFromSettings(settings);
 
   try {
-    const seen = new Set<string>();
-    models.value = (await api.models()).filter((item) => {
-      if (seen.has(item.id)) return false;
-      seen.add(item.id);
-      return true;
-    });
     await api.health();
     online.value = true;
   } catch {
@@ -49,11 +81,13 @@ onMounted(async () => {
   }
   document.addEventListener('click', handleDocumentClick);
   window.addEventListener('keydown', handleKeydown);
+  browser.storage.onChanged.addListener(handleStorageChanged);
 });
 
 onUnmounted(() => {
   document.removeEventListener('click', handleDocumentClick);
   window.removeEventListener('keydown', handleKeydown);
+  browser.storage.onChanged.removeListener(handleStorageChanged);
 });
 
 async function toggleTheme() {
@@ -73,17 +107,14 @@ async function selectModel(model: string) {
   if (matched) {
     settings.model.model = matched.model;
     settings.model.reasoningLevel = matched.reasoningLevel || '关闭';
+    provider.value =
+      settings.general.providers.find((item) => item.id === matched.providerId)?.type ??
+      provider.value;
   } else {
-    const active =
-      settings.model.configs.find(
-        (item) =>
-          item.model === settings.model.model &&
-          item.reasoningLevel === settings.model.reasoningLevel,
-      ) ?? settings.model.configs[0];
-    if (active) active.model = model;
     settings.model.model = model;
   }
-  await saveSettings(settings);
+  const saved = await saveSettings(settings);
+  syncFromSettings(saved);
 }
 
 function handleDocumentClick(event: MouseEvent) {
@@ -136,9 +167,10 @@ async function copyModel() {
           :aria-selected="m.id === currentModel"
           @click="selectModel(m.id)"
         >
-          <ModelIcon :model="m.id" :provider="provider" :size="14" />
-          <span class="option-name">{{ m.name }}</span>
+          <ModelIcon :model="m.id" :provider="m.provider" :size="14" />
+          <span class="option-name">{{ m.id }}</span>
         </button>
+        <div v-if="!modelOptions.length" class="model-menu-empty">请在模型设置中配置模型</div>
       </div>
       <span
         class="chip-copy"
@@ -280,6 +312,13 @@ async function copyModel() {
 }
 .model-option.active {
   font-weight: 600;
+}
+.model-menu-empty {
+  padding: 8px;
+  color: var(--color-muted);
+  font-size: 11px;
+  text-align: left;
+  white-space: nowrap;
 }
 .chip-copy {
   display: grid;
