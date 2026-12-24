@@ -1,10 +1,10 @@
 """设置路由：通用、模型、快捷键与 API 提供方加密读写。"""
 
 from fastapi import APIRouter, Body, Depends
+from sqlmodel import Session as DBSession
 
 from ...config import Settings, get_settings
 from ...core.settings import add_provider, load_settings, reset_settings, save_settings
-from ...db.session import Session as DBSession
 from ...db.session import get_session
 from ...schemas import (
     ProviderCreate,

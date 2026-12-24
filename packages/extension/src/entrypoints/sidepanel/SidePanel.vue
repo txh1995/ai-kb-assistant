@@ -270,10 +270,11 @@ function newSession() {
   streaming.value = false;
 }
 
-async function ensureSession(): Promise<string> {
+async function ensureSession(firstMessage?: string): Promise<string> {
   if (currentSession.value) return currentSession.value.id;
   const settings = await getSettings();
-  const session = await api.createSession(undefined, settings.model.model);
+  const title = firstMessage ? firstMessage.slice(0, 40) : undefined;
+  const session = await api.createSession(title, settings.model.model);
   currentSession.value = session;
   return session.id;
 }
@@ -310,7 +311,7 @@ async function send() {
   await scrollToBottom();
 
   try {
-    const sessionId = await ensureSession();
+    const sessionId = await ensureSession(content);
     userMsg.sessionId = sessionId;
     aiMsg.sessionId = sessionId;
     const settings = await getSettings();
