@@ -28,6 +28,10 @@ def _is_reasoning(name: str) -> bool:
     return any(keyword in lowered for keyword in _REASONING_KEYWORDS)
 
 
+def _reasoning_enabled(level: str | None) -> bool:
+    return bool(level) and level not in ("关闭", "标准推理")
+
+
 def _fetch_json(url: str, timeout: int, headers: dict[str, str] | None = None) -> dict:
     request = urllib.request.Request(
         url,
@@ -69,6 +73,38 @@ def _fetch_official_models(api_key: str, base_url: str) -> list[ModelRead]:
     return result
 
 
+def _discover_provider_models(provider, fallback_key: str | None) -> list[ModelRead]:
+    """直接请求当前厂商的模型列表接口，只返回厂商已发布/已安装的模型。"""
+    try:
+        if provider.type == "local":
+            found = _fetch_ollama_models(provider.baseUrl)
+        else:
+            api_key = provider.apiKey or fallback_key
+            found = _fetch_official_models(api_key, provider.baseUrl) if api_key else []
+    except (OSError, ValueError):
+        return []
+    return [
+        item.model_copy(
+            update={"providerId": provider.id, "providerName": provider.name}
+        )
+        for item in found
+    ]
+
+
+@router.get("/providers/{provider_id}/models", response_model=list[ModelRead])
+def provider_models(
+    provider_id: str,
+    db: DBSession = Depends(get_session),
+    config: Settings = Depends(get_settings),
+) -> list[ModelRead]:
+    """直接查询指定提供商当前发布的模型选项，不混入默认模型或自定义模型。"""
+    settings = load_settings(db, config.api_token)
+    provider = next((item for item in settings.general.providers if item.id == provider_id), None)
+    if provider is None:
+        raise HTTPException(status_code=404, detail="提供商不存在")
+    return _discover_provider_models(provider, config.deepseek_api_key)
+
+
 @router.get("/models", response_model=list[ModelRead])
 def list_models(
     provider_id: Annotated[str | None, Query(alias="providerId")] = None,
@@ -95,25 +131,8 @@ def list_models(
             result.append(item)
 
     for provider in target_providers:
-        found: list[ModelRead] = []
-        try:
-            if provider.type == "local":
-                found = _fetch_ollama_models(provider.baseUrl)
-            else:
-                api_key = provider.apiKey or config.deepseek_api_key
-                found = _fetch_official_models(api_key, provider.baseUrl) if api_key else []
-        except (OSError, ValueError):
-            found = []
-
-        for item in found:
-            add(
-                item.model_copy(
-                    update={
-                        "providerId": provider.id,
-                        "providerName": provider.name,
-                    }
-                )
-            )
+        for item in _discover_provider_models(provider, config.deepseek_api_key):
+            add(item)
 
         # 远端不可用时仍要保留该接入配置的默认模型
         if provider.model:
@@ -122,6 +141,25 @@ def list_models(
                     id=provider.model,
                     name=provider.model,
                     reasoning=_is_reasoning(provider.model),
+                    providerId=provider.id,
+                    providerName=provider.name,
+                )
+            )
+
+        for custom_model in settings.model.customModels.get(provider.id, []):
+            level = next(
+                (
+                    item.reasoningLevel
+                    for item in settings.model.configs
+                    if item.providerId == provider.id and item.model == custom_model
+                ),
+                "",
+            )
+            add(
+                ModelRead(
+                    id=custom_model,
+                    name=custom_model,
+                    reasoning=_reasoning_enabled(level),
                     providerId=provider.id,
                     providerName=provider.name,
                 )
@@ -142,8 +180,7 @@ def list_models(
             ModelRead(
                 id=model_config.model,
                 name=model_config.model,
-                reasoning=bool(model_config.reasoningLevel)
-                and model_config.reasoningLevel != "标准推理",
+                reasoning=_reasoning_enabled(model_config.reasoningLevel),
                 providerId=matched.id if matched else None,
                 providerName=matched.name if matched else None,
             )

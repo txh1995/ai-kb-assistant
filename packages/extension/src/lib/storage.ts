@@ -10,23 +10,26 @@ export const DEFAULT_SETTINGS: Settings = {
       {
         id: 'local-default',
         type: 'local',
-        name: '本地 Ollama',
-        baseUrl: 'http://127.0.0.1:11434/v1',
-        model: 'deepseek-chat',
+        name: '',
+        baseUrl: '',
+        model: '',
       },
     ],
     wordSelectionAssistant: true,
   },
   model: {
-    model: 'deepseek-chat',
-    reasoningLevel: '标准推理',
+    model: '',
+    reasoningLevel: '',
     configs: [
       {
         id: 'model-default',
-        model: 'deepseek-chat',
-        reasoningLevel: '标准推理',
+        model: '',
+        reasoningLevel: '',
+        contextSize: 300 * 1024,
+        contextMax: 300 * 1024,
       },
     ],
+    customModels: {},
   },
   shortcuts: [
     { action: 'capture_ocr', binding: 'Alt+Shift+S' },
@@ -54,6 +57,8 @@ function mergeSettings(raw: Partial<Settings>, token: string): Settings {
           id: 'model-default',
           model: raw.model?.model ?? DEFAULT_SETTINGS.model.model,
           reasoningLevel: raw.model?.reasoningLevel ?? DEFAULT_SETTINGS.model.reasoningLevel,
+          contextSize: 300 * 1024,
+          contextMax: 300 * 1024,
         },
       ];
   const activeModelConfig =
@@ -68,11 +73,18 @@ function mergeSettings(raw: Partial<Settings>, token: string): Settings {
   return {
     ...DEFAULT_SETTINGS,
     ...raw,
-    general: { ...DEFAULT_SETTINGS.general, ...(raw.general ?? {}) },
+    general: {
+      ...DEFAULT_SETTINGS.general,
+      ...(raw.general ?? {}),
+      providers: (raw.general?.providers ?? DEFAULT_SETTINGS.general.providers).map((item) => ({
+        ...item,
+      })),
+    },
     model: {
       ...DEFAULT_SETTINGS.model,
       ...(raw.model ?? {}),
       configs: modelConfigs,
+      customModels: raw.model?.customModels ? { ...raw.model.customModels } : {},
       model: activeModelConfig?.model || DEFAULT_SETTINGS.model.model,
       reasoningLevel: activeModelConfig?.reasoningLevel || DEFAULT_SETTINGS.model.reasoningLevel,
     },
@@ -91,10 +103,14 @@ function isDefaultLikeBackend(remote: Settings): boolean {
     provider?.id === def.general.providers[0]?.id &&
     provider?.name === def.general.providers[0]?.name &&
     provider?.baseUrl === def.general.providers[0]?.baseUrl &&
+    provider?.model === def.general.providers[0]?.model &&
     remote.general.wordSelectionAssistant === def.general.wordSelectionAssistant &&
     remote.model.model === def.model.model &&
     remote.model.reasoningLevel === def.model.reasoningLevel &&
     remote.model.configs.length === 1 &&
+    remote.model.configs[0]?.model === def.model.configs[0]?.model &&
+    remote.model.configs[0]?.reasoningLevel === def.model.configs[0]?.reasoningLevel &&
+    Object.keys(remote.model.customModels ?? {}).length === 0 &&
     remote.theme === def.theme &&
     remote.shortcuts.every((item, index) => item.binding === def.shortcuts[index]?.binding)
   );
@@ -113,6 +129,7 @@ function hasCustomLocalSettings(cached: Partial<Settings> | null): boolean {
     cached.general.wordSelectionAssistant === false ||
     (cached.model?.configs?.length ?? 0) > 1 ||
     Boolean(cached.model?.configs?.some((item) => item.model !== def.model.model)) ||
+    Object.keys(cached.model?.customModels ?? {}).length > 0 ||
     cached.shortcuts?.some((item, index) => item.binding !== def.shortcuts[index]?.binding) ||
     cached.theme === 'dark'
   );

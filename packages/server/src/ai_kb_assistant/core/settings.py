@@ -23,19 +23,21 @@ from .crypto import decrypt_secret, encrypt_secret, mask_secret
 DEFAULT_PROVIDER = ProviderRead(
     id="local-default",
     type="local",
-    name="本地 Ollama",
-    baseUrl="http://127.0.0.1:11434/v1",
-    model="deepseek-chat",
+    name="",
+    baseUrl="",
+    model="",
 )
 
 DEFAULT_MODEL = ModelSettingsRead(
-    model="deepseek-chat",
-    reasoningLevel="标准推理",
+    model="",
+    reasoningLevel="",
     configs=[
         {
             "id": "model-default",
-            "model": "deepseek-chat",
-            "reasoningLevel": "标准推理",
+            "model": "",
+            "reasoningLevel": "",
+            "contextSize": 300 * 1024,
+            "contextMax": 300 * 1024,
         }
     ],
 )

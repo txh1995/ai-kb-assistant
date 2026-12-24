@@ -65,18 +65,22 @@ class ModelConfigRead(BaseModel):
     model: str
     reasoningLevel: str
     providerId: str | None = None
+    contextSize: int | None = None
+    contextMax: int | None = None
 
 
 class ModelSettingsRead(BaseModel):
     model: str
     reasoningLevel: str
     configs: list[ModelConfigRead]
+    customModels: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class ModelSettingsWrite(BaseModel):
     model: str
     reasoningLevel: str
     configs: list[ModelConfigRead] = Field(min_length=1)
+    customModels: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class ShortcutBindingRead(BaseModel):

@@ -153,14 +153,20 @@ async function openHistorySession(session: Session) {
 watch(view, (next) => {
   if (next === 'chat') {
     void getSettings().then((settings) => {
-      deepThinking.value = settings.model.reasoningLevel !== '标准推理';
+      deepThinking.value =
+        Boolean(settings.model.reasoningLevel) &&
+        settings.model.reasoningLevel !== '关闭' &&
+        settings.model.reasoningLevel !== '标准推理';
     });
   }
 });
 
 onMounted(async () => {
   const settings = await getSettings();
-  deepThinking.value = settings.model.reasoningLevel !== '标准推理';
+  deepThinking.value =
+    Boolean(settings.model.reasoningLevel) &&
+    settings.model.reasoningLevel !== '关闭' &&
+    settings.model.reasoningLevel !== '标准推理';
   messages.value = [];
 
   const stored = await getCaptureResult();

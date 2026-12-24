@@ -51,7 +51,12 @@ const selectedModelConfigId = ref('');
 type ModelField = 'provider' | 'model' | 'reasoningLevel';
 const openModelSelect = ref<{ id: string; field: ModelField } | null>(null);
 const openProviderSelect = ref<string | null>(null);
-const reasoningOptions = ['标准推理', '深度推理'];
+const reasoningOptions = ['关闭', '低', '中', '高', '最高'];
+/** 上下文档位：300kb / 600kb / 1mb（token 数），默认 300kb。 */
+const CONTEXT_300K = 300 * 1024;
+const CONTEXT_600K = 600 * 1024;
+const CONTEXT_1M = 1024 * 1024;
+const CONTEXT_TIERS = [CONTEXT_300K, CONTEXT_600K, CONTEXT_1M];
 
 interface AvailableModel {
   id: string;
@@ -64,7 +69,6 @@ const availableModels = ref<AvailableModel[]>([]);
 const customModelEditor = ref<string | null>(null);
 const customModelDraft = ref('');
 const customModelInput = ref<HTMLInputElement | null>(null);
-const customModels = ref<Record<string, string[]>>({});
 
 async function loadAvailableModels() {
   try {
@@ -74,11 +78,11 @@ async function loadAvailableModels() {
   }
 }
 
-/** 通过公共模型接口按提供商查询可用模型，并替换本地目录中该提供商的部分。 */
+/** 直接查询当前提供商已发布的模型，并替换本地目录中该提供商的部分。 */
 async function refreshProviderModels(providerId: string) {
   if (!providerId) return;
   try {
-    const models = await api.models(providerId);
+    const models = await api.providerModels(providerId);
     availableModels.value = [
       ...availableModels.value.filter((item) => item.providerId !== providerId),
       ...models,
@@ -126,8 +130,14 @@ async function refreshSettings() {
     loaded.model.configs[0]?.id ??
     '';
   applyTheme(loaded.theme);
+  cancelCustomModel();
   await loadAvailableModels();
   normalizeConfigProviders();
+  for (const config of loaded.model.configs) {
+    const max = contextMax(config);
+    if (!config.contextSize || config.contextSize < CONTEXT_300K) config.contextSize = CONTEXT_300K;
+    if (config.contextSize > max) config.contextSize = max;
+  }
 }
 
 async function loadBilling() {
@@ -284,6 +294,10 @@ function configProviderType(config: ModelConfig): ProviderType | undefined {
   return providerForConfig(config)?.type;
 }
 
+function customModelsForProvider(providerId: string): string[] {
+  return settings.value?.model.customModels?.[providerId] ?? [];
+}
+
 /** 只展示所选提供商提供的模型与自定义模型；后端未返回提供商信息时退回全量目录。 */
 function modelsForProvider(providerId: string): string[] {
   const provider = settings.value?.general.providers.find((item) => item.id === providerId);
@@ -291,7 +305,7 @@ function modelsForProvider(providerId: string): string[] {
   const discovered = hasProviderMeta
     ? availableModels.value.filter((item) => item.providerId === providerId).map((item) => item.id)
     : availableModels.value.map((item) => item.id);
-  const custom = customModels.value[providerId] ?? [];
+  const custom = customModelsForProvider(providerId);
   return Array.from(
     new Set(
       [...discovered, ...(provider?.model ? [provider.model] : []), ...custom].filter(Boolean),
@@ -308,6 +322,7 @@ async function pickConfigProvider(config: ModelConfig, provider: ProviderConfig)
   // 仅当已选模型不属于新提供商时才自动切换；空白表单保持未选择状态
   if (config.model && !options.includes(config.model)) {
     config.model = options[0] ?? provider.model;
+    syncModelContextLimit(config);
   }
   activateModelConfig(config);
 }
@@ -324,21 +339,104 @@ function cancelCustomModel() {
   customModelDraft.value = '';
 }
 
-function submitCustomModel(config: ModelConfig) {
-  const name = customModelDraft.value.trim();
-  if (!name) return;
-  const providerId = configProviderId(config);
-  const existing = customModels.value[providerId] ?? [];
-  if (!existing.includes(name)) {
-    customModels.value = {
-      ...customModels.value,
-      [providerId]: [...existing, name],
-    };
+async function persistCustomModels() {
+  if (!settings.value) return;
+  try {
+    await saveSettings(settings.value);
+    await loadAvailableModels();
+  } catch (e) {
+    saveError.value = (e as Error).message;
   }
+}
+
+async function submitCustomModel(config: ModelConfig) {
+  const name = customModelDraft.value.trim();
+  if (!settings.value || !name) return;
+  const providerId = configProviderId(config);
+  if (!providerId) return;
+  const all = settings.value.model.customModels ?? {};
+  const existing = all[providerId] ?? [];
+  if (!existing.includes(name)) all[providerId] = [...existing, name];
+  settings.value.model.customModels = all;
   config.model = name;
+  syncModelContextLimit(config);
   openModelSelect.value = null;
   cancelCustomModel();
   activateModelConfig(config);
+  await persistCustomModels();
+}
+
+async function removeCustomModel(providerId: string, name: string) {
+  if (!settings.value) return;
+  const all = settings.value.model.customModels;
+  if (!all?.[providerId]?.includes(name)) return;
+  all[providerId] = all[providerId].filter((item) => item !== name);
+  if (!all[providerId].length) delete all[providerId];
+  for (const config of settings.value.model.configs) {
+    if (config.providerId === providerId && config.model === name) {
+      config.model = '';
+    }
+  }
+  await persistCustomModels();
+}
+
+/** 按模型名称与接入类型给出默认上下文上限，切换模型时自动更新。 */
+function suggestedContextMax(model: string, providerType?: ProviderType): number {
+  const name = model.toLowerCase();
+  if (providerType === 'local' && !/(deepseek-v4|qwen3|gemma3|1m)/.test(name)) return CONTEXT_300K;
+  if (/(moonshot-v1-8k|gpt-3\.5|llama3\.1|llama3\.2|qwen-turbo|local-model)/.test(name)) {
+    return CONTEXT_300K;
+  }
+  if (
+    /(gpt-4o|gpt-4\.1|o1|o3|o4|claude-3|mistral|mixtral|codestral|llama-3|llama3|qwen2\.5|deepseek-v3|deepseek-r1|hunyuan-turbo|moonshot-v1-32k)/.test(
+      name,
+    )
+  ) {
+    return CONTEXT_600K;
+  }
+  return CONTEXT_1M;
+}
+
+function contextMax(config: ModelConfig): number {
+  return config.contextMax ?? suggestedContextMax(config.model, configProviderType(config));
+}
+
+/** 滑块档位随上限变化，默认 300kb，不含「未设置」。 */
+function contextSteps(config: ModelConfig): number[] {
+  return CONTEXT_TIERS.filter((tier) => tier <= contextMax(config));
+}
+
+function contextStepIndex(config: ModelConfig): number {
+  const steps = contextSteps(config);
+  const index = steps.indexOf(config.contextSize ?? CONTEXT_300K);
+  return index >= 0 ? index : 0;
+}
+
+function contextProgress(config: ModelConfig): number {
+  const last = contextSteps(config).length - 1;
+  return last > 0 ? (contextStepIndex(config) / last) * 100 : 100;
+}
+
+function setContextSize(config: ModelConfig, size: number) {
+  config.contextSize = size;
+  activateModelConfig(config);
+}
+
+function setContextStep(config: ModelConfig, event: Event) {
+  const index = Number((event.target as HTMLInputElement).value);
+  setContextSize(config, contextSteps(config)[index] ?? CONTEXT_300K);
+}
+
+function syncModelContextLimit(config: ModelConfig) {
+  config.contextMax = suggestedContextMax(config.model, configProviderType(config));
+  const max = contextMax(config);
+  if (!config.contextSize || config.contextSize < CONTEXT_300K) config.contextSize = CONTEXT_300K;
+  if (config.contextSize > max) config.contextSize = max;
+}
+
+function formatContextSize(size: number | undefined): string {
+  if (!size || size < CONTEXT_1M) return `${(size ?? CONTEXT_300K) / 1024}kb`;
+  return '1mb';
 }
 
 /** 当前编辑的模型配置同步到主页面实际使用的模型字段；未选择时保留原值 */
@@ -356,6 +454,8 @@ function addModelConfig() {
     id: crypto.randomUUID(),
     model: '',
     reasoningLevel: '',
+    contextSize: CONTEXT_300K,
+    contextMax: CONTEXT_300K,
   };
   settings.value.model.configs.push(config);
   selectedModelConfigId.value = config.id;
@@ -392,6 +492,7 @@ function toggleModelSelect(config: ModelConfig, field: ModelField) {
 
 function pickModelOption(config: ModelConfig, field: 'model' | 'reasoningLevel', option: string) {
   config[field] = option;
+  if (field === 'model') syncModelContextLimit(config);
   openModelSelect.value = null;
   cancelCustomModel();
   activateModelConfig(config);
@@ -797,7 +898,7 @@ const shortcutLabels: Record<string, string> = {
                         v-for="option in modelsForProvider(configProviderId(config))"
                         :key="option"
                         type="button"
-                        class="select-option model-select-option"
+                        class="select-option model-select-option model-option-row"
                         :class="{ active: config.model === option }"
                         role="option"
                         :aria-selected="config.model === option"
@@ -809,6 +910,15 @@ const shortcutLabels: Record<string, string> = {
                           :size="14"
                         />
                         <span class="model-select-option-name">{{ option }}</span>
+                        <span
+                          v-if="customModelsForProvider(configProviderId(config)).includes(option)"
+                          class="custom-model-remove"
+                          role="button"
+                          :title="`删除自定义模型 ${option}`"
+                          @click.stop="void removeCustomModel(configProviderId(config), option)"
+                        >
+                          <AppIcon name="close" :size="12" />
+                        </span>
                       </button>
                       <div v-if="customModelEditor === config.id" class="custom-model-editor">
                         <input
@@ -819,14 +929,14 @@ const shortcutLabels: Record<string, string> = {
                           aria-label="自定义模型名称"
                           autocomplete="off"
                           @click.stop
-                          @keydown.enter.prevent="submitCustomModel(config)"
+                          @keydown.enter.prevent="void submitCustomModel(config)"
                           @keydown.esc.prevent="cancelCustomModel"
                         />
                         <button
                           type="button"
                           class="custom-model-confirm"
                           :disabled="!customModelDraft.trim()"
-                          @click.stop="submitCustomModel(config)"
+                          @click.stop="void submitCustomModel(config)"
                         >
                           添加
                         </button>
@@ -880,6 +990,35 @@ const shortcutLabels: Record<string, string> = {
                       @click="pickModelOption(config, 'reasoningLevel', option)"
                     >
                       {{ option }}
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div class="model-row model-context-row">
+                <span class="model-row-label">上下文</span>
+                <div class="context-control">
+                  <input
+                    type="range"
+                    class="context-slider"
+                    :min="0"
+                    :max="contextSteps(config).length - 1"
+                    step="1"
+                    :style="{ '--progress': `${contextProgress(config)}%` }"
+                    :value="contextStepIndex(config)"
+                    :aria-label="`上下文大小：${formatContextSize(config.contextSize)}`"
+                    @input="setContextStep(config, $event)"
+                  />
+                  <div class="context-scale">
+                    <button
+                      v-for="tier in contextSteps(config)"
+                      :key="tier"
+                      type="button"
+                      class="context-tick"
+                      :class="{ active: (config.contextSize ?? 0) === tier }"
+                      @click="setContextSize(config, tier)"
+                    >
+                      <span class="context-tick-mark" />
+                      <span class="context-tick-label">{{ formatContextSize(tier) }}</span>
                     </button>
                   </div>
                 </div>
@@ -1295,6 +1434,119 @@ const shortcutLabels: Record<string, string> = {
 .model-select-option-name {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.model-option-row .model-select-option-name {
+  flex: 1;
+}
+.custom-model-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  border-radius: 3px;
+  color: var(--color-muted);
+}
+.custom-model-remove:hover {
+  background: var(--color-danger);
+  color: #fff;
+}
+.model-context-row {
+  align-items: flex-start;
+  padding: 8px 10px 6px;
+  background: var(--color-surface-alt);
+}
+.model-context-row:hover {
+  background: var(--color-surface-alt);
+}
+.model-context-row .model-row-label {
+  padding-top: 1px;
+  line-height: 20px;
+}
+.context-control {
+  flex: 1;
+  min-width: 0;
+}
+.context-slider {
+  --progress: 0%;
+  display: block;
+  width: 100%;
+  height: 5px;
+  margin: 7px 0;
+  border-radius: 999px;
+  appearance: none;
+  -webkit-appearance: none;
+  background: linear-gradient(
+    to right,
+    var(--color-primary) 0%,
+    var(--color-primary) var(--progress),
+    var(--color-border) var(--progress),
+    var(--color-border) 100%
+  );
+  outline: none;
+  cursor: pointer;
+}
+.context-slider::-webkit-slider-thumb {
+  width: 15px;
+  height: 15px;
+  border: 2px solid var(--color-primary);
+  border-radius: 50%;
+  background: var(--color-surface);
+  box-shadow: 0 1px 4px rgba(17, 24, 39, 0.2);
+  appearance: none;
+  -webkit-appearance: none;
+  transition: transform 0.15s;
+}
+.context-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+.context-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--color-primary);
+  border-radius: 50%;
+  background: var(--color-surface);
+  box-shadow: 0 1px 4px rgba(17, 24, 39, 0.2);
+}
+.context-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px var(--color-primary-soft);
+}
+.context-scale {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 7px;
+  margin-top: 1px;
+}
+.context-tick {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 9px;
+  line-height: 1.1;
+  transition: color 0.15s;
+}
+.context-tick-mark {
+  width: 1px;
+  height: 4px;
+  border-radius: 1px;
+  background: var(--color-border);
+}
+.context-tick:hover {
+  color: var(--color-text);
+}
+.context-tick.active {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+.context-tick.active .context-tick-mark {
+  height: 6px;
+  background: var(--color-primary);
 }
 .custom-model-editor {
   display: flex;

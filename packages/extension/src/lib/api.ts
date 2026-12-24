@@ -91,6 +91,22 @@ export const api = {
         : '/chat/models',
     }),
 
+  /** 直接获取指定提供商当前已发布的模型选项。 */
+  providerModels: (providerId: string) =>
+    callBackground<
+      {
+        id: string;
+        name: string;
+        reasoning: boolean;
+        providerId?: string;
+        providerName?: string;
+      }[]
+    >({
+      kind: 'api',
+      method: 'GET',
+      path: `/chat/providers/${encodeURIComponent(providerId)}/models`,
+    }),
+
   getSettings: () => callBackground<Settings>({ kind: 'api', method: 'GET', path: '/settings' }),
   saveSettings: (settings: Settings) =>
     callBackground<Settings>({

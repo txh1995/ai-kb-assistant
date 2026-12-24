@@ -11,7 +11,7 @@ import type { ProviderType } from '@ai-kb-assistant/shared';
 const emit = defineEmits<{ (e: 'open-settings'): void }>();
 
 const theme = ref<'light' | 'dark'>('light');
-const currentModel = ref('deepseek-chat');
+const currentModel = ref('');
 const models = ref<{ id: string; name: string; reasoning: boolean }[]>([]);
 const provider = ref<ProviderType>('local');
 const online = ref(false);
@@ -20,7 +20,7 @@ const modelMenuOpen = ref(false);
 
 const modelOptions = computed(() => {
   const options = [...models.value];
-  if (!options.some((m) => m.id === currentModel.value)) {
+  if (currentModel.value && !options.some((m) => m.id === currentModel.value)) {
     options.unshift({ id: currentModel.value, name: currentModel.value, reasoning: false });
   }
   return options;
@@ -72,7 +72,7 @@ async function selectModel(model: string) {
   const matched = settings.model.configs.find((item) => item.model === model);
   if (matched) {
     settings.model.model = matched.model;
-    settings.model.reasoningLevel = matched.reasoningLevel || '标准推理';
+    settings.model.reasoningLevel = matched.reasoningLevel || '关闭';
   } else {
     const active =
       settings.model.configs.find(
@@ -97,6 +97,7 @@ function handleKeydown(event: KeyboardEvent) {
 
 async function copyModel() {
   modelMenuOpen.value = false;
+  if (!currentModel.value) return;
   try {
     await navigator.clipboard.writeText(currentModel.value);
     copied.value = true;
@@ -121,7 +122,7 @@ async function copyModel() {
         aria-label="切换模型"
         @click="modelMenuOpen = !modelMenuOpen"
       >
-        <span class="model-name">{{ currentModel }}</span>
+        <span class="model-name">{{ currentModel || '未选择模型' }}</span>
         <AppIcon name="chevron" :size="12" class="model-chevron" :class="{ open: modelMenuOpen }" />
       </button>
       <div v-if="modelMenuOpen" class="model-menu" role="listbox">

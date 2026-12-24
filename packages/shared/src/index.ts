@@ -81,12 +81,18 @@ export interface ModelConfig {
   reasoningLevel: string;
   /** 所属提供商 id，对应通用设置中的 ProviderConfig.id。 */
   providerId?: string;
+  /** 上下文大小（token 数），未设置时留空。 */
+  contextSize?: number;
+  /** 当前模型的上下文上限（token 数），决定滑块可选的最大档位。 */
+  contextMax?: number;
 }
 
 export interface ModelSettings {
   model: string;
   reasoningLevel: string;
   configs: ModelConfig[];
+  /** 各提供商下用户添加的自定义模型，键为 ProviderConfig.id。 */
+  customModels?: Record<string, string[]>;
 }
 
 export interface ShortcutBinding {

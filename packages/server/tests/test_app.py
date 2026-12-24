@@ -3,12 +3,13 @@
 import unittest
 from unittest.mock import patch
 
+from fastapi import HTTPException
 from sqlmodel import SQLModel, Session, create_engine, select
 
 from ai_kb_assistant.api.app import app
-from ai_kb_assistant.api.routers.chat import list_models
+from ai_kb_assistant.api.routers.chat import list_models, provider_models
 from ai_kb_assistant.config import Settings as ServerSettings
-from ai_kb_assistant.core.settings import load_settings, save_settings
+from ai_kb_assistant.core.settings import load_settings, reset_settings, save_settings
 from ai_kb_assistant.db import models  # noqa: F401  注册表结构
 from ai_kb_assistant.schemas import ModelRead
 from ai_kb_assistant.schemas.settings import SettingsWrite
@@ -200,8 +201,6 @@ class ModelListByProviderTestCase(unittest.TestCase):
         fetch_official.assert_not_called()
 
     def test_filter_unknown_provider_returns_404(self) -> None:
-        from fastapi import HTTPException
-
         with self.assertRaises(HTTPException) as context:
             list_models(
                 provider_id="missing",
@@ -209,6 +208,172 @@ class ModelListByProviderTestCase(unittest.TestCase):
                 config=ServerSettings(api_token=PASSPHRASE, deepseek_api_key="sk-test"),
             )
         self.assertEqual(context.exception.status_code, 404)
+
+    def test_custom_model_included_with_reasoning_flag(self) -> None:
+        save_settings(
+            self.session,
+            SettingsWrite(
+                general={
+                    "providers": [
+                        {
+                            "id": "local-1",
+                            "type": "local",
+                            "name": "本地 Ollama",
+                            "baseUrl": "http://127.0.0.1:11434/v1",
+                            "model": "llama3",
+                        }
+                    ]
+                },
+                model={
+                    "model": "my-custom",
+                    "reasoningLevel": "高",
+                    "configs": [
+                        {
+                            "id": "config-1",
+                            "model": "my-custom",
+                            "reasoningLevel": "高",
+                            "providerId": "local-1",
+                            "contextSize": 300 * 1024,
+                            "contextMax": 600 * 1024,
+                        }
+                    ],
+                    "customModels": {"local-1": ["my-custom"]},
+                },
+                shortcuts=[],
+            ),
+            PASSPHRASE,
+        )
+        with patch(
+            "ai_kb_assistant.api.routers.chat._fetch_ollama_models", return_value=[]
+        ):
+            result = list_models(
+                provider_id="local-1",
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        custom = next(item for item in result if item.id == "my-custom")
+        self.assertEqual(custom.providerId, "local-1")
+        self.assertTrue(custom.reasoning)
+        saved = load_settings(self.session, PASSPHRASE)
+        self.assertEqual(saved.model.configs[0].contextSize, 300 * 1024)
+        self.assertEqual(saved.model.configs[0].contextMax, 600 * 1024)
+
+    def test_provider_models_returns_only_published_models(self) -> None:
+        save_settings(
+            self.session,
+            SettingsWrite(
+                general={
+                    "providers": [
+                        {
+                            "id": "local-1",
+                            "type": "local",
+                            "name": "本地 Ollama",
+                            "baseUrl": "http://127.0.0.1:11434/v1",
+                            "model": "llama3",
+                        }
+                    ]
+                },
+                model={
+                    "model": "my-custom",
+                    "reasoningLevel": "关闭",
+                    "configs": [
+                        {
+                            "id": "config-1",
+                            "model": "my-custom",
+                            "reasoningLevel": "关闭",
+                            "providerId": "local-1",
+                        }
+                    ],
+                    "customModels": {"local-1": ["my-custom"]},
+                },
+                shortcuts=[],
+            ),
+            PASSPHRASE,
+        )
+        with patch(
+            "ai_kb_assistant.api.routers.chat._fetch_ollama_models",
+            return_value=[ModelRead(id="qwen2.5:7b", name="qwen2.5:7b")],
+        ):
+            result = provider_models(
+                provider_id="local-1",
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertEqual([item.id for item in result], ["qwen2.5:7b"])
+        self.assertEqual(result[0].providerId, "local-1")
+
+    def test_provider_models_unknown_returns_404(self) -> None:
+        with self.assertRaises(HTTPException) as context:
+            provider_models(
+                provider_id="missing",
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertEqual(context.exception.status_code, 404)
+
+
+class ResetDefaultsTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.engine = create_engine("sqlite://")
+        SQLModel.metadata.create_all(self.engine)
+        self.session = Session(self.engine)
+
+    def tearDown(self) -> None:
+        self.session.close()
+        self.engine.dispose()
+
+    def test_reset_returns_blank_settings(self) -> None:
+        save_settings(
+            self.session,
+            SettingsWrite(
+                general={
+                    "providers": [
+                        {
+                            "id": "local-default",
+                            "type": "official",
+                            "name": "DeepSeek",
+                            "baseUrl": "https://api.deepseek.com",
+                            "model": "deepseek-chat",
+                            "apiKey": "sk-test",
+                        }
+                    ]
+                },
+                model={
+                    "model": "deepseek-chat",
+                    "reasoningLevel": "高",
+                    "configs": [
+                        {
+                            "id": "config-1",
+                            "model": "deepseek-chat",
+                            "reasoningLevel": "高",
+                            "providerId": "local-default",
+                            "contextSize": 1024 * 1024,
+                            "contextMax": 1024 * 1024,
+                        }
+                    ],
+                    "customModels": {"local-default": ["custom-1"]},
+                },
+                shortcuts=[],
+            ),
+            PASSPHRASE,
+        )
+        result = reset_settings(self.session, PASSPHRASE)
+        provider = result.general.providers[0]
+        self.assertEqual((provider.name, provider.baseUrl, provider.model, provider.apiKey), ("", "", "", ""))
+        self.assertEqual(result.model.model, "")
+        self.assertEqual(result.model.reasoningLevel, "")
+        self.assertEqual(result.model.customModels, {})
+        config = result.model.configs[0]
+        self.assertEqual(
+            (
+                config.model,
+                config.reasoningLevel,
+                config.providerId,
+                config.contextSize,
+                config.contextMax,
+            ),
+            ("", "", None, 300 * 1024, 300 * 1024),
+        )
 
 
 if __name__ == "__main__":
