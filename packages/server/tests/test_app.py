@@ -1,12 +1,16 @@
 """应用骨架与设置持久化冒烟测试。"""
 
 import unittest
+from unittest.mock import patch
 
 from sqlmodel import SQLModel, Session, create_engine, select
 
 from ai_kb_assistant.api.app import app
+from ai_kb_assistant.api.routers.chat import list_models
+from ai_kb_assistant.config import Settings as ServerSettings
 from ai_kb_assistant.core.settings import load_settings, save_settings
 from ai_kb_assistant.db import models  # noqa: F401  注册表结构
+from ai_kb_assistant.schemas import ModelRead
 from ai_kb_assistant.schemas.settings import SettingsWrite
 
 PASSPHRASE = "test-token"
@@ -99,6 +103,112 @@ class ProviderSwitchTestCase(unittest.TestCase):
         updated = save_settings(self.session, self._write(initial, "sk-second"), PASSPHRASE)
         self.assertEqual(updated.general.providers[0].apiKey, "sk-second")
         self.assertEqual(load_settings(self.session, PASSPHRASE).general.providers[0].apiKey, "sk-second")
+
+    def test_blank_provider_form_can_be_saved(self) -> None:
+        blank = {
+            "id": "new-provider",
+            "type": "official",
+            "name": "",
+            "baseUrl": "",
+            "model": "",
+        }
+        result = save_settings(self.session, self._write(blank, ""), PASSPHRASE)
+        provider = result.general.providers[0]
+        self.assertEqual(provider.name, "")
+        self.assertEqual(provider.baseUrl, "")
+        self.assertEqual(provider.model, "")
+
+
+class ModelListByProviderTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.engine = create_engine("sqlite://")
+        SQLModel.metadata.create_all(self.engine)
+        self.session = Session(self.engine)
+        self.session.add(
+            models.ApiProvider(
+                id="local-1",
+                type="local",
+                name="本地 Ollama",
+                base_url="http://127.0.0.1:11434/v1",
+                model="llama3",
+            )
+        )
+        self.session.add(
+            models.ApiProvider(
+                id="cloud-1",
+                type="official",
+                name="DeepSeek",
+                base_url="https://api.deepseek.com",
+                model="deepseek-chat",
+            )
+        )
+        self.session.commit()
+
+    def tearDown(self) -> None:
+        self.session.close()
+        self.engine.dispose()
+
+    @patch("ai_kb_assistant.api.routers.chat._fetch_ollama_models")
+    @patch("ai_kb_assistant.api.routers.chat._fetch_official_models")
+    def test_models_tagged_with_provider(self, fetch_official, fetch_ollama) -> None:
+        fetch_ollama.return_value = [ModelRead(id="qwen2.5:7b", name="qwen2.5:7b")]
+        fetch_official.return_value = [ModelRead(id="deepseek-chat", name="deepseek-chat")]
+        result = list_models(
+            db=self.session,
+            config=ServerSettings(api_token=PASSPHRASE, deepseek_api_key="sk-test"),
+        )
+        pairs = {(item.providerId, item.id) for item in result}
+        self.assertIn(("local-1", "qwen2.5:7b"), pairs)
+        self.assertIn(("local-1", "llama3"), pairs)
+        self.assertIn(("cloud-1", "deepseek-chat"), pairs)
+        self.assertEqual({item.providerName for item in result}, {"本地 Ollama", "DeepSeek"})
+
+    @patch(
+        "ai_kb_assistant.api.routers.chat._fetch_ollama_models",
+        side_effect=OSError("down"),
+    )
+    @patch(
+        "ai_kb_assistant.api.routers.chat._fetch_official_models",
+        side_effect=OSError("down"),
+    )
+    def test_provider_default_model_kept_when_remote_unavailable(self, _official, _ollama) -> None:
+        result = list_models(
+            db=self.session,
+            config=ServerSettings(api_token=PASSPHRASE, deepseek_api_key="sk-test"),
+        )
+        pairs = {(item.providerId, item.id) for item in result}
+        self.assertIn(("local-1", "llama3"), pairs)
+        self.assertIn(("cloud-1", "deepseek-chat"), pairs)
+
+    def test_filter_models_by_provider_id(self) -> None:
+        with (
+            patch(
+                "ai_kb_assistant.api.routers.chat._fetch_ollama_models",
+                return_value=[ModelRead(id="qwen2.5:7b", name="qwen2.5:7b")],
+            ),
+            patch("ai_kb_assistant.api.routers.chat._fetch_official_models") as fetch_official,
+        ):
+            result = list_models(
+                provider_id="local-1",
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE, deepseek_api_key="sk-test"),
+            )
+        self.assertEqual({(item.providerId, item.id) for item in result}, {
+            ("local-1", "qwen2.5:7b"),
+            ("local-1", "llama3"),
+        })
+        fetch_official.assert_not_called()
+
+    def test_filter_unknown_provider_returns_404(self) -> None:
+        from fastapi import HTTPException
+
+        with self.assertRaises(HTTPException) as context:
+            list_models(
+                provider_id="missing",
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE, deepseek_api_key="sk-test"),
+            )
+        self.assertEqual(context.exception.status_code, 404)
 
 
 if __name__ == "__main__":

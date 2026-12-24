@@ -35,9 +35,9 @@ class ProviderRead(BaseModel):
 class ProviderWrite(BaseModel):
     id: str
     type: ProviderType
-    name: str = Field(min_length=1)
-    baseUrl: str = Field(min_length=1)
-    model: str = Field(min_length=1)
+    name: str
+    baseUrl: str
+    model: str
     apiKey: str | None = None
 
 
@@ -64,6 +64,7 @@ class ModelConfigRead(BaseModel):
     id: str
     model: str
     reasoningLevel: str
+    providerId: str | None = None
 
 
 class ModelSettingsRead(BaseModel):

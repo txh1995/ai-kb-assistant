@@ -74,11 +74,21 @@ export const api = {
       items: { title: string; points: string[] }[];
     }>({ kind: 'api', method: 'POST', path: '/chat/summarize', body: payload }),
 
-  models: () =>
-    callBackground<{ id: string; name: string; reasoning: boolean }[]>({
+  models: (providerId?: string) =>
+    callBackground<
+      {
+        id: string;
+        name: string;
+        reasoning: boolean;
+        providerId?: string;
+        providerName?: string;
+      }[]
+    >({
       kind: 'api',
       method: 'GET',
-      path: '/chat/models',
+      path: providerId
+        ? `/chat/models?providerId=${encodeURIComponent(providerId)}`
+        : '/chat/models',
     }),
 
   getSettings: () => callBackground<Settings>({ kind: 'api', method: 'GET', path: '/settings' }),

@@ -2,8 +2,9 @@
 
 import json
 import urllib.request
+from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import Session as DBSession
 
 from ...config import Settings, get_settings
@@ -70,51 +71,94 @@ def _fetch_official_models(api_key: str, base_url: str) -> list[ModelRead]:
 
 @router.get("/models", response_model=list[ModelRead])
 def list_models(
+    provider_id: Annotated[str | None, Query(alias="providerId")] = None,
     db: DBSession = Depends(get_session),
     config: Settings = Depends(get_settings),
 ) -> list[ModelRead]:
-    """聚合全部已配置 API 接入的可用模型，并保留设置中已配置的模型。"""
+    """返回已配置 API 接入的可用模型，可按 providerId 只查询单个提供商。"""
     settings = load_settings(db, config.api_token)
+    providers = settings.general.providers
 
-    discovered: list[ModelRead] = []
-    provider_models: list[str] = []
-    for provider in settings.general.providers:
-        if provider.model:
-            provider_models.append(provider.model)
+    target_providers = providers
+    if provider_id is not None:
+        target_providers = [item for item in providers if item.id == provider_id]
+        if not target_providers:
+            raise HTTPException(status_code=404, detail="提供商不存在")
+
+    result: list[ModelRead] = []
+    seen: set[tuple[str | None, str]] = set()
+
+    def add(item: ModelRead) -> None:
+        key = (item.providerId, item.id)
+        if item.id and key not in seen:
+            seen.add(key)
+            result.append(item)
+
+    for provider in target_providers:
+        found: list[ModelRead] = []
         try:
             if provider.type == "local":
                 found = _fetch_ollama_models(provider.baseUrl)
             else:
                 api_key = provider.apiKey or config.deepseek_api_key
                 found = _fetch_official_models(api_key, provider.baseUrl) if api_key else []
-            discovered.extend(found)
         except (OSError, ValueError):
-            continue
+            found = []
 
-    if not discovered:
-        discovered = [item.model_copy() for item in FALLBACK_MODELS]
-
-    result: list[ModelRead] = []
-    seen: set[str] = set()
-    for item in discovered:
-        if item.id not in seen:
-            seen.add(item.id)
-            result.append(item)
-
-    # 每个 API 接入的默认模型与已保存的模型配置都要出现在下拉里
-    saved_models = [
-        *provider_models,
-        settings.model.model,
-        *(c.model for c in settings.model.configs),
-    ]
-    for model_id in saved_models:
-        if model_id and model_id not in seen:
-            seen.add(model_id)
-            reasoning = (
-                settings.model.reasoningLevel != "标准推理"
-                if model_id == settings.model.model
-                else _is_reasoning(model_id)
+        for item in found:
+            add(
+                item.model_copy(
+                    update={
+                        "providerId": provider.id,
+                        "providerName": provider.name,
+                    }
+                )
             )
-            result.append(ModelRead(id=model_id, name=model_id, reasoning=reasoning))
+
+        # 远端不可用时仍要保留该接入配置的默认模型
+        if provider.model:
+            add(
+                ModelRead(
+                    id=provider.model,
+                    name=provider.model,
+                    reasoning=_is_reasoning(provider.model),
+                    providerId=provider.id,
+                    providerName=provider.name,
+                )
+            )
+
+    # 已保存的模型配置按自身 providerId 归属；旧数据按默认模型匹配提供商
+    for model_config in settings.model.configs:
+        matched = next(
+            (item for item in providers if item.id == model_config.providerId),
+            None,
+        ) or next(
+            (item for item in providers if item.model == model_config.model),
+            providers[0] if providers else None,
+        )
+        if provider_id is not None and (matched is None or matched.id != provider_id):
+            continue
+        add(
+            ModelRead(
+                id=model_config.model,
+                name=model_config.model,
+                reasoning=bool(model_config.reasoningLevel)
+                and model_config.reasoningLevel != "标准推理",
+                providerId=matched.id if matched else None,
+                providerName=matched.name if matched else None,
+            )
+        )
+
+    if not result:
+        first = target_providers[0] if target_providers else None
+        for item in FALLBACK_MODELS:
+            add(
+                item.model_copy(
+                    update={
+                        "providerId": first.id if first else None,
+                        "providerName": first.name if first else None,
+                    }
+                )
+            )
 
     return result

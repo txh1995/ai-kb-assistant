@@ -36,7 +36,12 @@ onMounted(async () => {
   provider.value = settings.general.providers[0]?.type ?? 'local';
 
   try {
-    models.value = await api.models();
+    const seen = new Set<string>();
+    models.value = (await api.models()).filter((item) => {
+      if (seen.has(item.id)) return false;
+      seen.add(item.id);
+      return true;
+    });
     await api.health();
     online.value = true;
   } catch {
@@ -67,7 +72,7 @@ async function selectModel(model: string) {
   const matched = settings.model.configs.find((item) => item.model === model);
   if (matched) {
     settings.model.model = matched.model;
-    settings.model.reasoningLevel = matched.reasoningLevel;
+    settings.model.reasoningLevel = matched.reasoningLevel || '标准推理';
   } else {
     const active =
       settings.model.configs.find(

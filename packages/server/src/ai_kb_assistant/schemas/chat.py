@@ -22,3 +22,5 @@ class ModelRead(BaseModel):
     id: str
     name: str
     reasoning: bool = False
+    providerId: str | None = None
+    providerName: str | None = None

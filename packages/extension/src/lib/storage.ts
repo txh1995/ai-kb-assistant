@@ -60,7 +60,10 @@ function mergeSettings(raw: Partial<Settings>, token: string): Settings {
     modelConfigs.find(
       (item) =>
         item.model === raw.model?.model && item.reasoningLevel === raw.model?.reasoningLevel,
-    ) ?? modelConfigs[0];
+    ) ??
+    modelConfigs.find((item) => item.model && item.model === raw.model?.model) ??
+    modelConfigs.find((item) => item.model) ??
+    modelConfigs[0];
 
   return {
     ...DEFAULT_SETTINGS,
@@ -70,8 +73,8 @@ function mergeSettings(raw: Partial<Settings>, token: string): Settings {
       ...DEFAULT_SETTINGS.model,
       ...(raw.model ?? {}),
       configs: modelConfigs,
-      model: activeModelConfig?.model ?? DEFAULT_SETTINGS.model.model,
-      reasoningLevel: activeModelConfig?.reasoningLevel ?? DEFAULT_SETTINGS.model.reasoningLevel,
+      model: activeModelConfig?.model || DEFAULT_SETTINGS.model.model,
+      reasoningLevel: activeModelConfig?.reasoningLevel || DEFAULT_SETTINGS.model.reasoningLevel,
     },
     shortcuts: raw.shortcuts?.length ? raw.shortcuts : DEFAULT_SETTINGS.shortcuts,
     apiToken: token,

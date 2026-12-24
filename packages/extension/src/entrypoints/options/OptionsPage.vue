@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
+import { ref, nextTick, watch, onMounted, onUnmounted } from 'vue';
 import AppIcon from '../../components/AppIcon.vue';
 import ModelIcon from '../../components/ModelIcon.vue';
 import {
@@ -15,6 +15,7 @@ import type {
   Settings,
   BillingSummary,
   ProviderConfig,
+  ProviderType,
   ModelConfig,
 } from '@ai-kb-assistant/shared';
 
@@ -47,27 +48,64 @@ let captureHandler: ((event: KeyboardEvent) => void) | null = null;
 const selectedProviderId = ref('');
 const selectedModelConfigId = ref('');
 
-type ModelField = 'model' | 'reasoningLevel';
+type ModelField = 'provider' | 'model' | 'reasoningLevel';
 const openModelSelect = ref<{ id: string; field: ModelField } | null>(null);
 const openProviderSelect = ref<string | null>(null);
 const reasoningOptions = ['标准推理', '深度推理'];
-const availableModels = ref<string[]>([]);
-const modelOptions = computed(() => {
-  const saved = settings.value
-    ? [
-        ...settings.value.general.providers.map((item) => item.model),
-        settings.value.model.model,
-        ...settings.value.model.configs.map((item) => item.model),
-      ]
-    : [];
-  return Array.from(new Set([...availableModels.value, ...saved].filter(Boolean)));
-});
+
+interface AvailableModel {
+  id: string;
+  name: string;
+  reasoning: boolean;
+  providerId?: string;
+  providerName?: string;
+}
+const availableModels = ref<AvailableModel[]>([]);
+const customModelEditor = ref<string | null>(null);
+const customModelDraft = ref('');
+const customModelInput = ref<HTMLInputElement | null>(null);
+const customModels = ref<Record<string, string[]>>({});
 
 async function loadAvailableModels() {
   try {
-    availableModels.value = (await api.models()).map((item) => item.id);
+    availableModels.value = await api.models();
   } catch {
     // 后端不可用时保留已加载的模型列表
+  }
+}
+
+/** 通过公共模型接口按提供商查询可用模型，并替换本地目录中该提供商的部分。 */
+async function refreshProviderModels(providerId: string) {
+  if (!providerId) return;
+  try {
+    const models = await api.models(providerId);
+    availableModels.value = [
+      ...availableModels.value.filter((item) => item.providerId !== providerId),
+      ...models,
+    ];
+  } catch {
+    // 后端不可用时沿用已加载的目录
+  }
+}
+
+/** 为旧模型配置补齐 providerId：优先按模型目录归属匹配，其次按接入默认模型匹配。 */
+function normalizeConfigProviders() {
+  if (!settings.value) return;
+  const providers = settings.value.general.providers;
+  const hasProviderMeta = availableModels.value.some((item) => item.providerId);
+  for (const config of settings.value.model.configs) {
+    if (config.providerId && providers.some((provider) => provider.id === config.providerId)) {
+      continue;
+    }
+    // 新建的空白表单不自动归属到某个提供商
+    if (!config.providerId && !config.model) continue;
+    const matched = hasProviderMeta
+      ? availableModels.value.find((item) => item.id === config.model && item.providerId)
+      : undefined;
+    const fallback = providers.find((provider) => provider.model === config.model) ?? providers[0];
+    const providerId = matched?.providerId ?? fallback?.id;
+    if (providerId) config.providerId = providerId;
+    else delete config.providerId;
   }
 }
 
@@ -84,10 +122,12 @@ async function refreshSettings() {
       (item) =>
         item.model === loaded.model.model && item.reasoningLevel === loaded.model.reasoningLevel,
     )?.id ??
+    loaded.model.configs.find((item) => item.model === loaded.model.model)?.id ??
     loaded.model.configs[0]?.id ??
     '';
   applyTheme(loaded.theme);
   await loadAvailableModels();
+  normalizeConfigProviders();
 }
 
 async function loadBilling() {
@@ -144,13 +184,12 @@ async function reset() {
 
 function addProvider() {
   if (!settings.value) return;
-  const preset = CLOUD_PROVIDER_PRESETS[0];
   const p: ProviderConfig = {
     id: crypto.randomUUID(),
-    type: preset.type,
-    name: preset.name,
-    baseUrl: preset.baseUrl,
-    model: preset.model,
+    type: 'official',
+    name: '',
+    baseUrl: '',
+    model: '',
     apiKey: '',
     apiKeyMasked: '',
   };
@@ -228,24 +267,100 @@ function removeProvider() {
   selectedProviderId.value = settings.value.general.providers[0]?.id ?? '';
 }
 
-/** 当前编辑的模型配置同步到主页面实际使用的模型字段 */
+function providerForConfig(config: ModelConfig): ProviderConfig | undefined {
+  const providers = settings.value?.general.providers ?? [];
+  return providers.find((item) => item.id === config.providerId);
+}
+
+function configProviderId(config: ModelConfig): string {
+  return providerForConfig(config)?.id ?? '';
+}
+
+function configProviderName(config: ModelConfig): string {
+  return providerForConfig(config)?.name ?? '';
+}
+
+function configProviderType(config: ModelConfig): ProviderType | undefined {
+  return providerForConfig(config)?.type;
+}
+
+/** 只展示所选提供商提供的模型与自定义模型；后端未返回提供商信息时退回全量目录。 */
+function modelsForProvider(providerId: string): string[] {
+  const provider = settings.value?.general.providers.find((item) => item.id === providerId);
+  const hasProviderMeta = availableModels.value.some((item) => item.providerId);
+  const discovered = hasProviderMeta
+    ? availableModels.value.filter((item) => item.providerId === providerId).map((item) => item.id)
+    : availableModels.value.map((item) => item.id);
+  const custom = customModels.value[providerId] ?? [];
+  return Array.from(
+    new Set(
+      [...discovered, ...(provider?.model ? [provider.model] : []), ...custom].filter(Boolean),
+    ),
+  );
+}
+
+async function pickConfigProvider(config: ModelConfig, provider: ProviderConfig) {
+  config.providerId = provider.id;
+  openModelSelect.value = null;
+  cancelCustomModel();
+  await refreshProviderModels(provider.id);
+  const options = modelsForProvider(provider.id);
+  // 仅当已选模型不属于新提供商时才自动切换；空白表单保持未选择状态
+  if (config.model && !options.includes(config.model)) {
+    config.model = options[0] ?? provider.model;
+  }
+  activateModelConfig(config);
+}
+
+async function startCustomModel(config: ModelConfig) {
+  customModelEditor.value = config.id;
+  customModelDraft.value = '';
+  await nextTick();
+  customModelInput.value?.focus();
+}
+
+function cancelCustomModel() {
+  customModelEditor.value = null;
+  customModelDraft.value = '';
+}
+
+function submitCustomModel(config: ModelConfig) {
+  const name = customModelDraft.value.trim();
+  if (!name) return;
+  const providerId = configProviderId(config);
+  const existing = customModels.value[providerId] ?? [];
+  if (!existing.includes(name)) {
+    customModels.value = {
+      ...customModels.value,
+      [providerId]: [...existing, name],
+    };
+  }
+  config.model = name;
+  openModelSelect.value = null;
+  cancelCustomModel();
+  activateModelConfig(config);
+}
+
+/** 当前编辑的模型配置同步到主页面实际使用的模型字段；未选择时保留原值 */
 function activateModelConfig(config: ModelConfig) {
   if (!settings.value) return;
   selectedModelConfigId.value = config.id;
-  settings.value.model.model = config.model;
-  settings.value.model.reasoningLevel = config.reasoningLevel;
+  if (config.model) settings.value.model.model = config.model;
+  if (config.reasoningLevel) settings.value.model.reasoningLevel = config.reasoningLevel;
 }
 
-/** 新增一整块模型配置表单 */
+/** 新增一整块空白的模型配置表单，由用户自行选择提供商、模型与推理档位 */
 function addModelConfig() {
   if (!settings.value) return;
   const config: ModelConfig = {
     id: crypto.randomUUID(),
-    model: availableModels.value[0] ?? settings.value.model.model,
-    reasoningLevel: '标准推理',
+    model: '',
+    reasoningLevel: '',
   };
   settings.value.model.configs.push(config);
-  activateModelConfig(config);
+  selectedModelConfigId.value = config.id;
+  openModelSelect.value = null;
+  cancelCustomModel();
 }
 
 /** 删除当前选中的模型配置表单；至少保留一个 */
@@ -267,12 +382,18 @@ function isModelSelectOpen(config: ModelConfig, field: ModelField): boolean {
 
 function toggleModelSelect(config: ModelConfig, field: ModelField) {
   activateModelConfig(config);
-  openModelSelect.value = isModelSelectOpen(config, field) ? null : { id: config.id, field };
+  const wasOpen = isModelSelectOpen(config, field);
+  cancelCustomModel();
+  openModelSelect.value = wasOpen ? null : { id: config.id, field };
+  if (!wasOpen && field === 'model') {
+    void refreshProviderModels(configProviderId(config));
+  }
 }
 
-function pickModelOption(config: ModelConfig, field: ModelField, option: string) {
+function pickModelOption(config: ModelConfig, field: 'model' | 'reasoningLevel', option: string) {
   config[field] = option;
   openModelSelect.value = null;
+  cancelCustomModel();
   activateModelConfig(config);
 }
 
@@ -281,6 +402,7 @@ function handleDocumentClick(event: MouseEvent) {
   if (target instanceof Element && target.closest('.select-wrap')) return;
   openModelSelect.value = null;
   openProviderSelect.value = null;
+  cancelCustomModel();
 }
 
 function cancelCapture() {
@@ -446,7 +568,9 @@ const shortcutLabels: Record<string, string> = {
                       @mouseenter="handleProviderNameOverflow($event, p.name)"
                     >
                       <ModelIcon :model="providerIconKey(p.name)" :provider="p.type" :size="14" />
-                      <span class="provider-name">{{ p.name }}</span>
+                      <span class="provider-name" :class="{ placeholder: !p.name }">
+                        {{ p.name || '请选择提供方' }}
+                      </span>
                     </button>
                     <span class="row-select-icon" :class="{ open: openProviderSelect === p.id }">
                       <AppIcon name="chevron" :size="12" />
@@ -590,15 +714,76 @@ const shortcutLabels: Record<string, string> = {
               @click="activateModelConfig(config)"
             >
               <div class="model-row">
+                <span class="model-row-label">提供商</span>
+                <div class="select-wrap">
+                  <button
+                    type="button"
+                    class="model-value select-trigger model-provider-trigger"
+                    :aria-expanded="isModelSelectOpen(config, 'provider')"
+                    :title="configProviderName(config)"
+                    @click="toggleModelSelect(config, 'provider')"
+                  >
+                    <ModelIcon
+                      :model="providerIconKey(configProviderName(config))"
+                      :provider="configProviderType(config)"
+                      :size="14"
+                    />
+                    <span
+                      class="model-select-name"
+                      :class="{ placeholder: !configProviderName(config) }"
+                    >
+                      {{ configProviderName(config) || '请选择提供商' }}
+                    </span>
+                  </button>
+                  <span
+                    class="row-select-icon"
+                    :class="{ open: isModelSelectOpen(config, 'provider') }"
+                  >
+                    <AppIcon name="chevron" :size="12" />
+                  </span>
+                  <div
+                    v-if="isModelSelectOpen(config, 'provider')"
+                    class="select-menu"
+                    role="listbox"
+                  >
+                    <button
+                      v-for="provider in settings.general.providers"
+                      :key="provider.id"
+                      type="button"
+                      class="select-option model-select-option"
+                      :class="{ active: configProviderId(config) === provider.id }"
+                      role="option"
+                      :aria-selected="configProviderId(config) === provider.id"
+                      @click.stop="void pickConfigProvider(config, provider)"
+                    >
+                      <ModelIcon
+                        :model="providerIconKey(provider.name)"
+                        :provider="provider.type"
+                        :size="14"
+                      />
+                      <span class="model-select-option-name">{{ provider.name }}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div class="model-row">
                 <span class="model-row-label">模型</span>
                 <div class="select-wrap">
                   <button
                     type="button"
-                    class="model-value select-trigger"
+                    class="model-value select-trigger model-provider-trigger"
                     :aria-expanded="isModelSelectOpen(config, 'model')"
+                    :title="config.model"
                     @click="toggleModelSelect(config, 'model')"
                   >
-                    {{ config.model }}
+                    <ModelIcon
+                      :model="config.model"
+                      :provider="configProviderType(config)"
+                      :size="14"
+                    />
+                    <span class="model-select-name" :class="{ placeholder: !config.model }">
+                      {{ config.model || '请选择模型' }}
+                    </span>
                   </button>
                   <span
                     class="row-select-icon"
@@ -607,18 +792,56 @@ const shortcutLabels: Record<string, string> = {
                     <AppIcon name="chevron" :size="12" />
                   </span>
                   <div v-if="isModelSelectOpen(config, 'model')" class="select-menu" role="listbox">
-                    <button
-                      v-for="option in modelOptions"
-                      :key="option"
-                      type="button"
-                      class="select-option"
-                      :class="{ active: config.model === option }"
-                      role="option"
-                      :aria-selected="config.model === option"
-                      @click="pickModelOption(config, 'model', option)"
-                    >
-                      {{ option }}
-                    </button>
+                    <template v-if="configProviderId(config)">
+                      <button
+                        v-for="option in modelsForProvider(configProviderId(config))"
+                        :key="option"
+                        type="button"
+                        class="select-option model-select-option"
+                        :class="{ active: config.model === option }"
+                        role="option"
+                        :aria-selected="config.model === option"
+                        @click="pickModelOption(config, 'model', option)"
+                      >
+                        <ModelIcon
+                          :model="option"
+                          :provider="configProviderType(config)"
+                          :size="14"
+                        />
+                        <span class="model-select-option-name">{{ option }}</span>
+                      </button>
+                      <div v-if="customModelEditor === config.id" class="custom-model-editor">
+                        <input
+                          ref="customModelInput"
+                          v-model="customModelDraft"
+                          type="text"
+                          placeholder="输入自定义模型名称"
+                          aria-label="自定义模型名称"
+                          autocomplete="off"
+                          @click.stop
+                          @keydown.enter.prevent="submitCustomModel(config)"
+                          @keydown.esc.prevent="cancelCustomModel"
+                        />
+                        <button
+                          type="button"
+                          class="custom-model-confirm"
+                          :disabled="!customModelDraft.trim()"
+                          @click.stop="submitCustomModel(config)"
+                        >
+                          添加
+                        </button>
+                      </div>
+                      <button
+                        v-else
+                        type="button"
+                        class="select-option custom-model-add"
+                        @click.stop="startCustomModel(config)"
+                      >
+                        <AppIcon name="plus" :size="12" />
+                        <span>自定义模型</span>
+                      </button>
+                    </template>
+                    <div v-else class="select-menu-empty">请先选择提供商</div>
                   </div>
                 </div>
               </div>
@@ -631,7 +854,9 @@ const shortcutLabels: Record<string, string> = {
                     :aria-expanded="isModelSelectOpen(config, 'reasoningLevel')"
                     @click="toggleModelSelect(config, 'reasoningLevel')"
                   >
-                    {{ config.reasoningLevel }}
+                    <span :class="{ placeholder: !config.reasoningLevel }">
+                      {{ config.reasoningLevel || '请选择推理' }}
+                    </span>
                   </button>
                   <span
                     class="row-select-icon"
@@ -1038,6 +1263,88 @@ const shortcutLabels: Record<string, string> = {
 .model-value:focus {
   border: none;
 }
+.model-row .model-value {
+  text-align: left;
+}
+.model-row .select-menu {
+  left: 0;
+  right: auto;
+}
+.model-row .select-option {
+  text-align: left;
+}
+.model-provider-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 7px;
+  text-align: left;
+}
+.model-select-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-select-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  text-align: left;
+}
+.model-select-option-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.custom-model-editor {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 6px 4px 2px;
+  border-top: 1px solid var(--color-border);
+}
+.custom-model-editor input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-size: var(--fs-small);
+  outline: none;
+}
+.custom-model-editor input:focus {
+  border-color: var(--color-primary);
+}
+.custom-model-confirm {
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 4px;
+  background: var(--color-primary);
+  color: #fff;
+  font-size: var(--fs-small);
+  flex-shrink: 0;
+}
+.custom-model-confirm:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.custom-model-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-primary);
+  border-top: 1px solid var(--color-border);
+  border-radius: 0 0 4px 4px;
+}
+.custom-model-add:hover {
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+}
 .select-wrap {
   position: relative;
   flex: 1;
@@ -1252,6 +1559,17 @@ button.model-value {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.provider-name.placeholder,
+.model-select-name.placeholder,
+.model-row .placeholder {
+  color: var(--color-muted);
+}
+.select-menu-empty {
+  padding: 6px 8px;
+  color: var(--color-muted);
+  font-size: var(--fs-small);
+  text-align: left;
 }
 .provider-menu {
   min-width: 190px;

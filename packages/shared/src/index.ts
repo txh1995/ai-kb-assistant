@@ -79,6 +79,8 @@ export interface ModelConfig {
   id: string;
   model: string;
   reasoningLevel: string;
+  /** 所属提供商 id，对应通用设置中的 ProviderConfig.id。 */
+  providerId?: string;
 }
 
 export interface ModelSettings {
