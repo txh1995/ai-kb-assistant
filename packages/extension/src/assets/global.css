@@ -155,9 +155,6 @@ textarea {
   padding: var(--sp-lg);
 }
 
-.muted {
-  color: var(--color-muted);
-}
 /* 统一 loading 指示：所有页面共用同一旋转圆环与文案样式 */
 .loading-spinner {
   display: inline-block;

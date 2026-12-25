@@ -5,7 +5,7 @@ import { localizeApiError } from './http';
 /**
  * 消息路由：所有本地 API 请求由 background service worker 发起，
  * 内容脚本/页面通过消息转发，避免在 HTTPS 页面直接请求 http:// 触发混合内容拦截。
- * 页面侧通过响应/错误拦截器统一拆包 RuntimeResponse，保证错误结构一致。
+ * 页面侧统一拆包 RuntimeResponse，保证错误结构一致。
  */
 
 export type CaptureMode = 'ocr' | 'translate';
@@ -28,7 +28,6 @@ export type RuntimeRequest =
       provider?: 'local' | 'official';
     }
   | { kind: 'stop'; sessionId: string }
-  | { kind: 'openSidePanel' }
   | { kind: 'captureVisible' }
   | { kind: 'captureStart'; mode: CaptureMode }
   | { kind: 'cancelCapture' }
@@ -43,7 +42,7 @@ export interface RuntimeResponse<T = unknown> {
 }
 
 /** 页面侧统一错误对象，携带 code / status / apiError 与中文提示。 */
-export class MessagingError extends Error {
+class MessagingError extends Error {
   readonly code: string;
   readonly apiError: ApiError;
 
@@ -53,40 +52,6 @@ export class MessagingError extends Error {
     this.code = apiError.code;
     this.apiError = { ...apiError, message: localizeApiError(apiError) };
   }
-}
-
-type RuntimeResponseInterceptor = <T>(response: RuntimeResponse<T>) => RuntimeResponse<T>;
-type RuntimeErrorInterceptor = (error: MessagingError) => MessagingError;
-
-function createInterceptorRegistry<T>() {
-  const handlers: T[] = [];
-  return {
-    use(handler: T): () => void {
-      handlers.push(handler);
-      return () => {
-        const index = handlers.indexOf(handler);
-        if (index >= 0) handlers.splice(index, 1);
-      };
-    },
-    all(): readonly T[] {
-      return handlers;
-    },
-  };
-}
-
-const responseRegistry = createInterceptorRegistry<RuntimeResponseInterceptor>();
-const errorRegistry = createInterceptorRegistry<RuntimeErrorInterceptor>();
-
-/** 页面侧响应 / 错误拦截器，类似 axios.interceptors.response。 */
-export const messagingInterceptors = {
-  response: responseRegistry,
-  error: errorRegistry,
-};
-
-function normalizeError(error: MessagingError): MessagingError {
-  let current = error;
-  for (const interceptor of errorRegistry.all()) current = interceptor(current);
-  return current;
 }
 
 /** 消息响应超时时间，避免后台无响应时调用方永久等待。 */
@@ -108,23 +73,20 @@ export async function callBackground<T = unknown>(req: RuntimeRequest): Promise<
       }),
     ]);
   } catch {
-    throw normalizeError(
-      new MessagingError(
-        timedOut
-          ? { code: 'TIMEOUT', message: '本地服务响应超时，请确认后端进程正常运行后重试' }
-          : {
-              code: 'RUNTIME_UNAVAILABLE',
-              message: '扩展后台通信失败，请重新加载扩展后重试',
-            },
-      ),
+    throw new MessagingError(
+      timedOut
+        ? { code: 'TIMEOUT', message: '本地服务响应超时，请确认后端进程正常运行后重试' }
+        : {
+            code: 'RUNTIME_UNAVAILABLE',
+            message: '扩展后台通信失败，请重新加载扩展后重试',
+          },
     );
   } finally {
     if (timer) clearTimeout(timer);
   }
-  for (const interceptor of responseRegistry.all()) resp = interceptor(resp);
   if (!resp?.ok) {
-    throw normalizeError(
-      new MessagingError(resp?.error ?? { code: 'INTERNAL_ERROR', message: '后台请求失败' }),
+    throw new MessagingError(
+      resp?.error ?? { code: 'INTERNAL_ERROR', message: '后台请求失败' },
     );
   }
   return resp.data as T;

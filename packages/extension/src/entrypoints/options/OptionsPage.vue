@@ -2082,9 +2082,6 @@ label select:focus {
 }
 
 /* ---- 功能开关 ---- */
-.switch-card h3 {
-  margin-bottom: var(--sp-md);
-}
 .switch-row {
   display: flex;
   justify-content: space-between;

@@ -11,7 +11,10 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "pnpm --filter @ai-kb-assistant/extension compile",
-    "protocol": "pnpm --filter @ai-kb-assistant/shared generate:protocol"
+    "protocol": "pnpm --filter @ai-kb-assistant/shared generate:protocol",
+    "test": "pnpm test:server && pnpm test:extension",
+    "test:server": "uv run --directory packages/server python -m unittest discover -s tests",
+    "test:extension": "pnpm --filter @ai-kb-assistant/extension test"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

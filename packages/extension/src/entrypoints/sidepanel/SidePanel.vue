@@ -44,7 +44,6 @@ const captureProcessing = ref(false);
 const captureResult = ref<CaptureResult | null>(null);
 const captureError = ref('');
 const browserError = ref('');
-let captureErrorTimer: ReturnType<typeof setTimeout> | null = null;
 let captureProcessingTimer: ReturnType<typeof setTimeout> | null = null;
 const chatArea = ref<HTMLElement | null>(null);
 const inputEl = ref<HTMLTextAreaElement | null>(null);
@@ -58,7 +57,7 @@ const captureTitle = computed(() =>
 );
 
 type BrowserStepStatus = 'pending' | 'running' | 'confirm' | 'done' | 'failed' | 'skipped';
-type BrowserTaskStatus = 'planning' | 'running' | 'confirm' | 'done' | 'error' | 'cancelled';
+type BrowserTaskStatus = 'planning' | 'running' | 'confirm' | 'done' | 'cancelled';
 interface BrowserTaskStep extends BrowserStep {
   status: BrowserStepStatus;
   message: string;
@@ -81,7 +80,6 @@ const browserTaskStatusText = computed(() => {
     running: '执行中',
     confirm: '等待确认',
     done: '已完成',
-    error: '已中断',
     cancelled: '已取消',
   };
   return browserTask.value ? map[browserTask.value.status] : '';
@@ -161,28 +159,16 @@ function setCaptureProcessing(active: boolean) {
   }
 }
 
-function clearCaptureErrorTimer() {
-  if (captureErrorTimer) {
-    clearTimeout(captureErrorTimer);
-    captureErrorTimer = null;
-  }
-}
-
 function hideCaptureError() {
-  clearCaptureErrorTimer();
   captureError.value = '';
 }
 
 function showCaptureError(message: string) {
-  clearCaptureErrorTimer();
   const reason = message.replace(/^(?:OCR|TRANSLATE)_UNAVAILABLE:\s*/, '').trim();
   captureError.value =
     !reason || !/[\u4e00-\u9fa5]/.test(reason) || /未知错误|Unknown error/i.test(reason)
       ? '接口调用失败，请确认本地后端已启动后重试'
       : reason;
-  captureErrorTimer = setTimeout(() => {
-    void closeCaptureError();
-  }, 5000);
 }
 
 async function startCapture(mode: CaptureMode) {
@@ -376,7 +362,6 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
-  clearCaptureErrorTimer();
   setCaptureProcessing(false);
   void cancelCapture();
 });
@@ -1359,17 +1344,6 @@ function onKeydown(event: KeyboardEvent) {
   font-size: 12px;
   text-align: center;
 }
-.capture-hint button {
-  border: 1px solid rgba(255, 255, 255, 0.4);
-  border-radius: 10px;
-  padding: 1px 8px;
-  background: transparent;
-  color: #fff;
-  font-size: 11px;
-}
-.capture-hint button:hover {
-  background: rgba(255, 255, 255, 0.16);
-}
 .capture-hint.loading {
   background: rgba(17, 24, 39, 0.94);
 }
@@ -1591,7 +1565,6 @@ function onKeydown(event: KeyboardEvent) {
 .browser-task-status.done {
   color: var(--color-primary);
 }
-.browser-task-status.error,
 .browser-task-status.cancelled {
   color: var(--color-danger);
 }
@@ -1686,12 +1659,5 @@ function onKeydown(event: KeyboardEvent) {
 }
 .browser-task-message.done {
   color: var(--color-primary);
-}
-.browser-task-message.error {
-  padding: 8px 10px;
-  border: 1px solid rgba(217, 48, 37, 0.35);
-  border-radius: var(--radius-sm);
-  background: rgba(217, 48, 37, 0.06);
-  color: var(--color-danger);
 }
 </style>

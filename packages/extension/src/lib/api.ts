@@ -1,10 +1,4 @@
-import type {
-  BillingSummary,
-  Message,
-  ProviderConfig,
-  Session,
-  Settings,
-} from '@ai-kb-assistant/shared';
+import type { BillingSummary, Message, Session, Settings } from '@ai-kb-assistant/shared';
 import { callBackground } from './messaging';
 import type { BrowserPageSnapshot, BrowserPlan } from './browser-agent';
 
@@ -81,12 +75,6 @@ export const api = {
       sessionId,
     }),
 
-  summarize: (payload: { sessionId?: string; pageHtml?: string; text?: string }) =>
-    callBackground<{
-      moduleCount: number;
-      items: { title: string; points: string[] }[];
-    }>({ kind: 'api', method: 'POST', path: '/chat/summarize', body: payload }),
-
   models: (providerId?: string) =>
     callBackground<
       {
@@ -143,16 +131,6 @@ export const api = {
       body: { apiToken },
     }),
 
-  providers: () =>
-    callBackground<ProviderConfig[]>({ kind: 'api', method: 'GET', path: '/settings/providers' }),
-  addProvider: (provider: Omit<ProviderConfig, 'id'>) =>
-    callBackground<ProviderConfig>({
-      kind: 'api',
-      method: 'POST',
-      path: '/settings/providers',
-      body: provider,
-    }),
-
   billing: () =>
     callBackground<BillingSummary>({ kind: 'api', method: 'GET', path: '/billing/summary' }),
 
@@ -169,38 +147,4 @@ export const api = {
       body: payload,
     }),
 
-  ocr: (image: string, region?: unknown) =>
-    callBackground<{ text: string; confidence?: number }>({
-      kind: 'api',
-      method: 'POST',
-      path: '/tools/ocr',
-      body: { image, region },
-    }),
-  translate: (input: { image?: string; text?: string; targetLang?: string }) =>
-    callBackground<{ text: string; source_text?: string }>({
-      kind: 'api',
-      method: 'POST',
-      path: '/tools/translate',
-      body: {
-        image: input.image,
-        text: input.text,
-        target_lang: input.targetLang ?? '简体中文',
-      },
-    }),
-  search: (query: string) =>
-    callBackground<{ results: { title: string; url: string; snippet: string }[]; summary: string }>(
-      {
-        kind: 'api',
-        method: 'POST',
-        path: '/tools/search',
-        body: { query },
-      },
-    ),
-  upload: (sessionId: string, file: unknown) =>
-    callBackground<{ id: string; summary: string }>({
-      kind: 'api',
-      method: 'POST',
-      path: '/tools/upload',
-      body: { session_id: sessionId, file },
-    }),
 };

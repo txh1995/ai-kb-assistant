@@ -1,7 +1,7 @@
 import { browser } from 'wxt/browser';
 
 /** 浏览器控制动作类型，与后端 /browser/plan 返回的步骤保持一致。 */
-export type BrowserAction =
+type BrowserAction =
   | 'click'
   | 'input'
   | 'scroll'
@@ -19,7 +19,7 @@ export interface BrowserStep {
   sensitive?: boolean;
 }
 
-export interface BrowserElement {
+interface BrowserElement {
   index: number;
   tag: string;
   text: string;
@@ -39,7 +39,7 @@ export interface BrowserPlan {
   steps: BrowserStep[];
 }
 
-export interface BrowserStepResult {
+interface BrowserStepResult {
   ok: boolean;
   message?: string;
   text?: string;
@@ -51,7 +51,7 @@ function isSupportedUrl(url?: string): boolean {
   return !!url && /^https?:\/\//i.test(url);
 }
 
-export async function getActiveTab(): Promise<{ id: number; url: string; title: string }> {
+async function getActiveTab(): Promise<{ id: number; url: string; title: string }> {
   const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id) throw new Error('未找到当前标签页');
   if (!isSupportedUrl(tab.url)) {

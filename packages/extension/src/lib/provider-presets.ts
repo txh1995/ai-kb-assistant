@@ -123,7 +123,7 @@ export const CLOUD_PROVIDER_PRESETS: ProviderPreset[] = [
   },
 ];
 
-export const PROVIDER_PRESETS = [...LOCAL_PROVIDER_PRESETS, ...CLOUD_PROVIDER_PRESETS];
+const PROVIDER_PRESETS = [...LOCAL_PROVIDER_PRESETS, ...CLOUD_PROVIDER_PRESETS];
 
 export function findProviderPreset(name: string): ProviderPreset | undefined {
   return PROVIDER_PRESETS.find((preset) => preset.name === name);

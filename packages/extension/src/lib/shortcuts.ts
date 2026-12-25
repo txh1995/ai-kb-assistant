@@ -22,7 +22,7 @@ export function formatShortcutKey(event: KeyboardEvent): string {
   return parts.join('+');
 }
 
-export function parseShortcut(binding: string): { modifiers: Set<string>; key: string } | null {
+function parseShortcut(binding: string): { modifiers: Set<string>; key: string } | null {
   const tokens = binding
     .split('+')
     .map((item) => item.trim())

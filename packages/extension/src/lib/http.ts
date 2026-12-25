@@ -52,9 +52,6 @@ export class HttpError extends Error {
 }
 
 type RequestInterceptor = (config: RequestConfig) => RequestConfig | Promise<RequestConfig>;
-type ResponseInterceptor = <T>(
-  response: HttpResponse<T>,
-) => HttpResponse<T> | Promise<HttpResponse<T>>;
 type ErrorInterceptor = (error: HttpError) => HttpError | Promise<HttpError>;
 
 function createInterceptorRegistry<T>() {
@@ -74,12 +71,10 @@ function createInterceptorRegistry<T>() {
 }
 
 const requestRegistry = createInterceptorRegistry<RequestInterceptor>();
-const responseRegistry = createInterceptorRegistry<ResponseInterceptor>();
 const errorRegistry = createInterceptorRegistry<ErrorInterceptor>();
 
-export const httpInterceptors = {
+const httpInterceptors = {
   request: requestRegistry,
-  response: responseRegistry,
   error: errorRegistry,
 };
 
@@ -220,15 +215,11 @@ export async function httpRequest<T = unknown>(config: RequestConfig): Promise<H
     );
   }
 
-  let result: HttpResponse<T> = {
+  return {
     status: response.status,
     data: data as T,
     config: prepared.config,
   };
-  for (const interceptor of responseRegistry.all()) {
-    result = await interceptor(result);
-  }
-  return result;
 }
 
 // 默认拦截器：注入鉴权与 JSON 头；把后端错误统一本地化为中文。

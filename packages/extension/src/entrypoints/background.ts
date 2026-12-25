@@ -253,13 +253,6 @@ export default defineBackground(() => {
   }
 
   browser.runtime.onMessage.addListener((msg: RuntimeRequest) => {
-    if (msg.kind === 'openSidePanel') {
-      void browser.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
-        if (tab?.id != null) void browser.sidePanel.open({ tabId: tab.id }).catch(() => undefined);
-      });
-      return Promise.resolve({ ok: true } satisfies RuntimeResponse);
-    }
-
     if (msg.kind === 'api') {
       return request(msg.method, msg.path, msg.body)
         .then((data) => ({ ok: true, data }) satisfies RuntimeResponse)
