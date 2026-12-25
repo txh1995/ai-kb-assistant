@@ -33,12 +33,14 @@ export type RuntimeRequest =
   | { kind: 'cancelCapture' }
   | { kind: 'captureCancel'; mode: CaptureMode }
   | { kind: 'captureResult'; mode: CaptureMode; image: string }
+  | { kind: 'imageEnhanceRequest'; imageUrl: string }
   | {
       kind: 'shortcut';
       action:
         | 'capture_ocr'
         | 'capture_translate'
         | 'capture_prompt'
+        | 'image_enhance'
         | 'translate_page'
         | 'control_browser';
     };

@@ -28,6 +28,8 @@ from .settings import (
     ShortcutBindingRead,
 )
 from .tools import (
+    ImageEnhanceRequest,
+    ImageEnhanceResponse,
     OcrRequest,
     OcrResponse,
     PromptRequest,
@@ -48,6 +50,8 @@ __all__ = [
     "ChatAck",
     "ChatRequest",
     "ErrorResponse",
+    "ImageEnhanceRequest",
+    "ImageEnhanceResponse",
     "ModelRead",
     "GeneralSettingsRead",
     "MessageRead",

@@ -47,6 +47,7 @@ from ai_kb_assistant.schemas import (
     BrowserPageSnapshot,
     BrowserPlanRequest,
     ChatRequest,
+    ImageEnhanceRequest,
     ModelRead,
     OcrRequest,
     PromptRequest,
@@ -534,6 +535,7 @@ class ShortcutSettingsTestCase(unittest.TestCase):
             "Alt+Shift+S",
             "Alt+Shift+T",
             "Alt+Shift+G",
+            "Alt+Shift+H",
             "Alt+Shift+P",
             "Alt+Shift+B",
         ])
@@ -901,6 +903,65 @@ class BrowserPlanTestCase(unittest.TestCase):
                 )
         self.assertEqual(ctx.exception.status_code, 502)
         self.assertIn("BROWSER_PLAN_UNAVAILABLE", str(ctx.exception.detail))
+
+
+
+class ImageEnhanceTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.engine = create_engine("sqlite://")
+        SQLModel.metadata.create_all(self.engine)
+        self.session = Session(self.engine)
+        save_settings(
+            self.session,
+            SettingsWrite(
+                general={
+                    "providers": [
+                        {
+                            "id": "official-default",
+                            "type": "official",
+                            "name": "Image Provider",
+                            "baseUrl": "https://api.example.com/v1",
+                            "model": "gpt-image-1",
+                            "apiKey": "sk-test",
+                        }
+                    ]
+                },
+                model={
+                    "model": "deepseek-chat",
+                    "reasoningLevel": "",
+                    "configs": [
+                        {"id": "m1", "model": "deepseek-chat", "reasoningLevel": ""}
+                    ],
+                },
+                shortcuts=[],
+            ),
+            PASSPHRASE,
+        )
+
+    def tearDown(self) -> None:
+        self.session.close()
+        self.engine.dispose()
+
+    def test_image_enhance_uses_default_prompt_and_returns_image(self) -> None:
+        with (
+            patch.object(tools_router, "_load_image_bytes", return_value=(b"img", "image/png")),
+            patch.object(
+                tools_router,
+                "_call_image_model",
+                return_value="data:image/png;base64,AAAA",
+            ) as caller,
+        ):
+            result = tools_router.image_enhance(
+                ImageEnhanceRequest(image="https://example.com/a.png"),
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertEqual(result.image, "data:image/png;base64,AAAA")
+        self.assertIn("去除", result.prompt)
+        self.assertIn("分辨率", result.prompt)
+        self.assertTrue(result.filename.startswith("ai-enhance-"))
+        self.assertEqual(caller.call_args.args[1], "sk-test")
+        self.assertEqual(caller.call_args.args[2], "gpt-image-1")
 
 
 if __name__ == "__main__":

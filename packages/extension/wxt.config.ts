@@ -32,7 +32,16 @@ export default defineConfig({
     description:
       '侧边栏 AI 助手：网页总结、截图取字/翻译、浏览器操控（支持本地模型与官方 API 双模式）',
     version: '1.2.0',
-    permissions: ['sidePanel', 'activeTab', 'scripting', 'storage', 'commands', 'tabs', 'contextMenus'],
+    permissions: [
+      'sidePanel',
+      'activeTab',
+      'scripting',
+      'storage',
+      'commands',
+      'tabs',
+      'contextMenus',
+      'downloads',
+    ],
     host_permissions: ['http://127.0.0.1:8000/*'],
     action: { default_title: '打开 AI Assistant' },
     // 默认组合键由 Chrome 原生命令处理；设置页自定义的其它组合键由内容脚本监听。

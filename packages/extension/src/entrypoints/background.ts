@@ -21,6 +21,8 @@ export default defineBackground(() => {
   const ADD_SELECTION_MENU_TITLE = '添加到 AI Assistant 输入框';
   const TRANSLATE_SELECTION_MENU_ID = 'ai-assistant-translate-selection';
   const TRANSLATE_SELECTION_MENU_TITLE = '翻译选中文本';
+  const IMAGE_ENHANCE_MENU_ID = 'ai-assistant-image-enhance';
+  const IMAGE_ENHANCE_MENU_TITLE = '图片高清修复并下载';
 
   interface SelectionMenuFlags {
     add: boolean;
@@ -54,6 +56,11 @@ export default defineBackground(() => {
           contexts: ['selection'],
         });
       }
+      browser.contextMenus.create({
+        id: IMAGE_ENHANCE_MENU_ID,
+        title: IMAGE_ENHANCE_MENU_TITLE,
+        contexts: ['image'],
+      });
     });
   }
 
@@ -143,7 +150,14 @@ export default defineBackground(() => {
     }
     if (info.menuItemId === TRANSLATE_SELECTION_MENU_ID) {
       translateSelection(trimmed, tab);
+      return;
     }
+  });
+
+  browser.contextMenus.onClicked.addListener((info, tab) => {
+    if (info.menuItemId !== IMAGE_ENHANCE_MENU_ID) return;
+    if (!info.srcUrl || tab?.id == null) return;
+    void sendToTabWithInject(tab.id, { type: 'enhance-image', imageUrl: info.srcUrl });
   });
 
   void refreshSelectionMenu();
@@ -345,6 +359,9 @@ export default defineBackground(() => {
       await startCapture(
         action === 'capture_ocr' ? 'ocr' : action === 'capture_translate' ? 'translate' : 'prompt',
       );
+    } else if (action === 'image_enhance') {
+      const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id != null) await sendToTabWithInject(tab.id, { type: 'image-picker-start' });
     } else if (action === 'translate_page') {
       const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
       if (tab?.id != null) {
@@ -361,6 +378,42 @@ export default defineBackground(() => {
   }
 
   browser.runtime.onMessage.addListener((msg: RuntimeRequest) => {
+    if (msg.kind === 'imageEnhanceRequest') {
+      return (async (): Promise<RuntimeResponse> => {
+        let result: { image: string; filename?: string };
+        try {
+          result = (await request(
+            'POST',
+            '/tools/image-enhance',
+            { image: msg.imageUrl },
+            240000,
+          )) as { image: string; filename?: string };
+        } catch (e) {
+          const apiError: ApiError =
+            e instanceof HttpError
+              ? e.apiError
+              : ((e as { apiError?: ApiError }).apiError ?? {
+                  code: 'IMAGE_ENHANCE_UNAVAILABLE',
+                  message: (e as Error).message,
+                });
+          return {
+            ok: false,
+            error: { ...apiError, message: localizeApiError(apiError) },
+          };
+        }
+        const filename = result.filename || `ai-enhance-${Date.now()}.png`;
+        try {
+          await browser.downloads.download({ url: result.image, filename, saveAs: false });
+        } catch {
+          return {
+            ok: false,
+            error: { code: 'DOWNLOAD_FAILED', message: '图片已生成但下载失败，请检查浏览器下载权限' },
+          };
+        }
+        return { ok: true, data: { filename } };
+      })();
+    }
+
     if (msg.kind === 'api') {
       return request(msg.method, msg.path, msg.body)
         .then((data) => ({ ok: true, data }) satisfies RuntimeResponse)

@@ -705,6 +705,7 @@ const shortcutLabels: Record<string, string> = {
   capture_ocr: '区域截图提取文字',
   capture_translate: '区域截图翻译',
   capture_prompt: '区域截图生成提示词',
+  image_enhance: '图片高清修复',
   translate_page: '翻译整页',
   control_browser: '插件控制浏览器模式',
 };

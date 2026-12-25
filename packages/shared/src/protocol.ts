@@ -279,6 +279,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tools/image-enhance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Image Enhance
+         * @description 根据默认提示词提升图片分辨率并去除水印，返回修复后的图片。
+         */
+        post: operations["image_enhance_tools_image_enhance_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/billing/summary": {
         parameters: {
             query?: never;
@@ -513,6 +533,33 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** ImageEnhanceRequest */
+        ImageEnhanceRequest: {
+            /**
+             * Image
+             * @description 图片地址（http/https）或 data URL
+             */
+            image: string;
+            /**
+             * Prompt
+             * @description 可选自定义提示词
+             */
+            prompt?: string | null;
+            /**
+             * Model
+             * @description 可选图片修复模型
+             */
+            model?: string | null;
+        };
+        /** ImageEnhanceResponse */
+        ImageEnhanceResponse: {
+            /** Image */
+            image: string;
+            /** Prompt */
+            prompt: string;
+            /** Filename */
+            filename: string;
+        };
         /** MessageRead */
         MessageRead: {
             /** Id */
@@ -742,7 +789,7 @@ export interface components {
          * ShortcutAction
          * @enum {string}
          */
-        ShortcutAction: "capture_ocr" | "capture_translate" | "capture_prompt" | "translate_page" | "control_browser";
+        ShortcutAction: "capture_ocr" | "capture_translate" | "capture_prompt" | "image_enhance" | "translate_page" | "control_browser";
         /** ShortcutBindingRead */
         ShortcutBindingRead: {
             action: components["schemas"]["ShortcutAction"];
@@ -1464,6 +1511,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PromptResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    image_enhance_tools_image_enhance_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImageEnhanceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageEnhanceResponse"];
                 };
             };
             /** @description Validation Error */

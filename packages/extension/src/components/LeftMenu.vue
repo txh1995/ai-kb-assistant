@@ -8,6 +8,7 @@ export type MenuAction =
   | 'translate'
   | 'translate_page'
   | 'prompt'
+  | 'image_enhance'
   | 'browser'
   | 'upload';
 
@@ -23,6 +24,7 @@ const items: {
     | 'translate'
     | 'page-translate'
     | 'capture-prompt'
+    | 'image-enhance'
     | 'browser'
     | 'upload';
   label: string;
@@ -33,6 +35,7 @@ const items: {
   { action: 'translate', icon: 'translate', label: '截图翻译文字' },
   { action: 'translate_page', icon: 'page-translate', label: '翻译整页' },
   { action: 'prompt', icon: 'capture-prompt', label: '区域截图生成提示词' },
+  { action: 'image_enhance', icon: 'image-enhance', label: '图片高清修复' },
   { action: 'browser', icon: 'browser', label: '插件控制浏览器模式' },
   { action: 'upload', icon: 'upload', label: '文件上传到当前会话框' },
 ];

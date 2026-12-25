@@ -1,15 +1,25 @@
 """工具路由：截图取字、翻译、文件上传与联网搜索。"""
 
+import base64
 import json
+import mimetypes
+import time
 import urllib.error
 import urllib.request
+import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, status
+from sqlmodel import Session as DBSession
 
+from ...config import Settings as AppSettings
 from ...config import get_settings
 from ...core.ocr import extract_text
+from ...core.settings import load_settings
+from ...db.session import get_session
 from ...schemas import (
+    ImageEnhanceRequest,
+    ImageEnhanceResponse,
     OcrRequest,
     OcrResponse,
     PromptRequest,
@@ -216,3 +226,175 @@ def prompt(payload: PromptRequest) -> PromptResponse:
         ) from exc
 
     return PromptResponse(text=generated, source_text=source)
+
+
+
+DEFAULT_ENHANCE_PROMPT = (
+    "请对这张图片进行高清修复：大幅提升分辨率与画面清晰度，保持主体、构图和配色不变，"
+    "自然去除画面中的水印、logo 和多余文字，输出高质量图片。"
+)
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+IMAGE_ENHANCE_TIMEOUT = 180
+
+
+def _load_image_bytes(image: str) -> tuple[bytes, str]:
+    """把 http(s) 图片地址或 data URL 转成二进制与 MIME 类型。"""
+    value = image.strip()
+    if value.startswith("data:"):
+        try:
+            header, encoded = value.split(",", 1)
+        except ValueError as exc:
+            raise ValueError("图片 data URL 格式不正确") from exc
+        mime = header[5:].split(";")[0] or "image/png"
+        try:
+            data = base64.b64decode(encoded)
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError("图片 base64 内容无法解析") from exc
+        if len(data) > MAX_IMAGE_BYTES:
+            raise ValueError("图片过大，无法处理")
+        return data, mime
+    if value.startswith(("http://", "https://")):
+        request = urllib.request.Request(value, headers={"User-Agent": "ai-kb-assistant"})
+        with urllib.request.urlopen(request, timeout=20) as response:
+            data = response.read(MAX_IMAGE_BYTES + 1)
+            if len(data) > MAX_IMAGE_BYTES:
+                raise ValueError("图片过大，无法处理")
+            mime = response.headers.get_content_type() or mimetypes.guess_type(value)[0] or "image/png"
+            return data, mime
+    raise ValueError("不支持的图片地址，请使用页面图片链接或 data URL")
+
+
+def _encode_multipart(fields: list[tuple[str, str]], file_field: tuple[str, str, str, bytes]) -> tuple[bytes, str]:
+    boundary = f"----aiassistant{uuid.uuid4().hex}"
+    chunks: list[bytes] = []
+    for name, value in fields:
+        chunks.append(
+            (
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'
+                f"{value}\r\n"
+            ).encode("utf-8")
+        )
+    name, filename, mime, data = file_field
+    chunks.append(
+        (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; '
+            f'filename="{filename}"\r\nContent-Type: {mime}\r\n\r\n'
+        ).encode("utf-8")
+        + data
+        + b"\r\n"
+    )
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def _call_image_model(
+    base_url: str,
+    api_key: str,
+    model: str,
+    prompt: str,
+    image_bytes: bytes,
+    mime: str,
+) -> str:
+    """调用 OpenAI 兼容的图片编辑接口（/images/edits），返回图片 data URL 或 URL。"""
+    extension = "png" if "png" in mime else "jpg"
+    body, content_type = _encode_multipart(
+        [
+            ("model", model),
+            ("prompt", prompt),
+            ("response_format", "b64_json"),
+        ],
+        ("image", f"image.{extension}", mime, image_bytes),
+    )
+    request = urllib.request.Request(
+        f"{base_url.rstrip('/')}/images/edits",
+        data=body,
+        headers={
+            "Content-Type": content_type,
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=IMAGE_ENHANCE_TIMEOUT) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    items = payload.get("data")
+    if not isinstance(items, list) or not items:
+        raise RuntimeError("图片修复模型未返回图片结果")
+    first = items[0]
+    if not isinstance(first, dict):
+        raise RuntimeError("图片修复模型返回格式不正确")
+    b64 = first.get("b64_json")
+    if isinstance(b64, str) and b64:
+        return f"data:{mime};base64,{b64}"
+    url = first.get("url")
+    if isinstance(url, str) and url:
+        return url
+    raise RuntimeError("图片修复模型返回结果缺少图片内容")
+
+
+@router.post("/image-enhance", response_model=ImageEnhanceResponse)
+def image_enhance(
+    payload: ImageEnhanceRequest,
+    db: DBSession = Depends(get_session),
+    config: AppSettings = Depends(get_settings),
+) -> ImageEnhanceResponse:
+    """根据默认提示词提升图片分辨率并去除水印，返回修复后的图片。"""
+    settings = load_settings(db, config.api_token)
+    providers = settings.general.providers
+    chosen = None
+    if payload.model:
+        chosen = next((item for item in providers if item.model == payload.model), None)
+    if chosen is None:
+        chosen = next(
+            (
+                item
+                for item in providers
+                if item.type == "official" and item.baseUrl and (item.apiKey or config.deepseek_api_key)
+            ),
+            None,
+        )
+    if chosen is None:
+        raise api_error(
+            status.HTTP_502_BAD_GATEWAY,
+            "IMAGE_ENHANCE_UNAVAILABLE",
+            "未配置可用的图片修复模型，请在设置页配置支持图片编辑的官方 API 接入",
+        )
+    api_key = chosen.apiKey or (config.deepseek_api_key if chosen.type == "official" else "")
+    model = payload.model or chosen.model or "gpt-image-1"
+    prompt = (payload.prompt or "").strip() or DEFAULT_ENHANCE_PROMPT
+    try:
+        image_bytes, mime = _load_image_bytes(payload.image)
+    except (ValueError, OSError, urllib.error.URLError) as exc:
+        raise api_error(
+            status.HTTP_400_BAD_REQUEST,
+            "IMAGE_FETCH_FAILED",
+            f"获取页面图片失败：{exc}",
+        ) from exc
+    try:
+        enhanced = _call_image_model(
+            chosen.baseUrl, api_key, model, prompt, image_bytes, mime
+        )
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:200]
+        except Exception:  # noqa: BLE001
+            detail = ""
+        raise api_error(
+            status.HTTP_502_BAD_GATEWAY,
+            "IMAGE_ENHANCE_UNAVAILABLE",
+            "图片修复模型调用失败，请确认接入支持图片编辑且模型可用"
+            + (f"（HTTP {exc.code}）" if exc.code else ""),
+            detail or str(exc),
+        ) from exc
+    except (urllib.error.URLError, OSError, ValueError, RuntimeError) as exc:
+        raise api_error(
+            status.HTTP_502_BAD_GATEWAY,
+            "IMAGE_ENHANCE_UNAVAILABLE",
+            "图片修复模型调用失败，请确认模型服务可用后重试",
+            str(exc),
+        ) from exc
+    return ImageEnhanceResponse(
+        image=enhanced,
+        prompt=prompt,
+        filename=f"ai-enhance-{int(time.time())}.png",
+    )

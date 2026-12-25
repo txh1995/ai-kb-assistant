@@ -8,6 +8,7 @@ const props = defineProps<{
     | 'translate'
     | 'page-translate'
     | 'capture-prompt'
+    | 'image-enhance'
     | 'browser'
     | 'upload'
     | 'settings'
@@ -88,6 +89,8 @@ const paths: Record<string, string> = {
     'M6 3h8l4 4v14H6zM14 3v4h4M12 17.2a4.1 4.1 0 1 0 0-8.2 4.1 4.1 0 0 0 0 8.2zM7.9 13.1h8.2M12 9c1.2 1.1 1.2 3.1 0 4.2M12 9c-1.2 1.1-1.2 3.1 0 4.2',
   'capture-prompt':
     'M4 9V5h4M16 5h4v4M20 15v4h-4M8 19H4v-4M12 8.4l1.1 2.5 2.5 1.1-2.5 1.1L12 15.6l-1.1-2.5L8.4 12l2.5-1.1L12 8.4z',
+  'image-enhance':
+    'M4 6h16v13H4zM4 16l4-4 3 3 2.5-2.5L18 17M17.5 2.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8z',
   edit: 'M4 20h4L20 8l-4-4L4 16v4zM14 6l4 4',
   close: 'M6 6l12 12M18 6L6 18',
 };

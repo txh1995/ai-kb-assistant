@@ -15,6 +15,7 @@ import {
   executeBrowserStep,
   getActivePageText,
   snapshotActiveTab,
+  startImagePicker,
   type BrowserStep,
 } from '../../lib/browser-agent';
 import {
@@ -47,6 +48,7 @@ const captureProcessing = ref(false);
 const captureResult = ref<CaptureResult | null>(null);
 const captureError = ref('');
 const browserError = ref('');
+const imageEnhanceError = ref('');
 let captureProcessingTimer: ReturnType<typeof setTimeout> | null = null;
 const chatArea = ref<HTMLElement | null>(null);
 const inputEl = ref<HTMLTextAreaElement | null>(null);
@@ -856,6 +858,15 @@ async function onMenu(action: MenuAction) {
     case 'prompt':
       await startCapture(action);
       break;
+    case 'image_enhance':
+      view.value = 'chat';
+      imageEnhanceError.value = '';
+      try {
+        await startImagePicker();
+      } catch (e) {
+        imageEnhanceError.value = (e as Error).message || '无法在当前页面选择图片，请刷新后重试';
+      }
+      break;
     case 'translate_page':
       view.value = 'chat';
       await translatePage();
@@ -910,6 +921,12 @@ function onKeydown(event: KeyboardEvent) {
               title="浏览器控制失败"
               :message="browserError"
               @close="browserError = ''"
+            />
+            <AppErrorAlert
+              v-if="imageEnhanceError"
+              title="图片高清修复失败"
+              :message="imageEnhanceError"
+              @close="imageEnhanceError = ''"
             />
             <AppErrorAlert
               v-if="error"

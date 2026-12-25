@@ -257,17 +257,27 @@ async function executeStep(step: BrowserStep): Promise<BrowserStepResult> {
   }
 }
 
-interface SelectionTranslateState {
+type PopupAnchor = { left: number; top: number; bottom: number };
+
+interface PagePopupOptions {
+  title: string;
   status: 'loading' | 'success' | 'error';
   text?: string;
-  message?: string;
+  anchor?: PopupAnchor | null;
+  autoCloseMs?: number;
 }
 
-let selectionAnchor: { left: number; top: number; bottom: number } | null = null;
-let selectionPopup: HTMLDivElement | null = null;
-let selectionPopupCleanup: (() => void) | null = null;
+let selectionAnchor: PopupAnchor | null = null;
+let contextImageAnchor: PopupAnchor | null = null;
+let pagePopup: HTMLDivElement | null = null;
+let pagePopupCleanup: (() => void) | null = null;
+let pagePopupTimer: number | null = null;
 
-function ensureSelectionPopupStyle(): void {
+let imagePickerOverlay: HTMLDivElement | null = null;
+let imagePickerHighlight: HTMLDivElement | null = null;
+let imagePickerCleanup: (() => void) | null = null;
+
+function ensurePagePopupStyle(): void {
   if (document.getElementById('ai-assistant-selection-translate-style')) return;
   const style = document.createElement('style');
   style.id = 'ai-assistant-selection-translate-style';
@@ -276,18 +286,21 @@ function ensureSelectionPopupStyle(): void {
   (document.head ?? document.documentElement).appendChild(style);
 }
 
-function closeSelectionPopup(): void {
-  selectionPopup?.remove();
-  selectionPopup = null;
-  selectionPopupCleanup?.();
-  selectionPopupCleanup = null;
+function closePagePopup(): void {
+  pagePopup?.remove();
+  pagePopup = null;
+  pagePopupCleanup?.();
+  pagePopupCleanup = null;
+  if (pagePopupTimer != null) {
+    window.clearTimeout(pagePopupTimer);
+    pagePopupTimer = null;
+  }
 }
 
-function positionSelectionPopup(popup: HTMLDivElement): void {
+function positionPagePopup(popup: HTMLDivElement, anchor: PopupAnchor | null): void {
   const margin = 8;
   const width = popup.offsetWidth;
   const height = popup.offsetHeight;
-  const anchor = selectionAnchor;
   const left = anchor
     ? Math.max(margin, Math.min(anchor.left, window.innerWidth - width - margin))
     : (window.innerWidth - width) / 2;
@@ -300,10 +313,10 @@ function positionSelectionPopup(popup: HTMLDivElement): void {
   popup.style.top = `${top}px`;
 }
 
-/** 在划词位置展示翻译提示框（支持翻译中 / 成功 / 失败三种状态）。 */
-function showSelectionTranslation(state: SelectionTranslateState): void {
-  closeSelectionPopup();
-  ensureSelectionPopupStyle();
+/** 在指定锚点附近展示页面提示框（支持加载中 / 成功 / 失败三种状态）。 */
+function showPagePopup(options: PagePopupOptions): void {
+  closePagePopup();
+  ensurePagePopupStyle();
 
   const popup = document.createElement('div');
   popup.setAttribute('role', 'status');
@@ -333,7 +346,7 @@ function showSelectionTranslation(state: SelectionTranslateState): void {
     fontWeight: '600',
   });
   const title = document.createElement('span');
-  title.textContent = '划词翻译';
+  title.textContent = options.title;
   const closeButton = document.createElement('button');
   closeButton.type = 'button';
   closeButton.textContent = '×';
@@ -347,7 +360,7 @@ function showSelectionTranslation(state: SelectionTranslateState): void {
     lineHeight: '1',
     cursor: 'pointer',
   });
-  closeButton.addEventListener('click', closeSelectionPopup);
+  closeButton.addEventListener('click', closePagePopup);
   header.append(title, closeButton);
 
   const body = document.createElement('div');
@@ -360,7 +373,7 @@ function showSelectionTranslation(state: SelectionTranslateState): void {
     lineHeight: '1.6',
   });
 
-  if (state.status === 'loading') {
+  if (options.status === 'loading') {
     Object.assign(body.style, { display: 'flex', alignItems: 'center', gap: '8px' });
     const spinner = document.createElement('span');
     Object.assign(spinner.style, {
@@ -373,33 +386,196 @@ function showSelectionTranslation(state: SelectionTranslateState): void {
       animation: 'ai-assistant-selection-spin 0.75s linear infinite',
     });
     const text = document.createElement('span');
-    text.textContent = '正在翻译…';
+    text.textContent = options.text || '处理中…';
     Object.assign(text.style, { color: '#8a97a6', fontSize: '12px' });
     body.append(spinner, text);
-  } else if (state.status === 'error') {
-    body.textContent = state.message || '翻译失败，请稍后重试';
+  } else if (options.status === 'error') {
+    body.textContent = options.text || '操作失败，请稍后重试';
     body.style.color = '#d93025';
   } else {
-    body.textContent = state.text || '翻译结果为空';
+    body.textContent = options.text || '已完成';
+    body.style.color = '#2ba55d';
   }
 
   popup.append(header, body);
   document.body.appendChild(popup);
-  selectionPopup = popup;
-  positionSelectionPopup(popup);
+  pagePopup = popup;
+  positionPagePopup(popup, options.anchor ?? null);
 
   const onMouseDown = (event: MouseEvent) => {
-    if (selectionPopup && !selectionPopup.contains(event.target as Node)) closeSelectionPopup();
+    if (pagePopup && !pagePopup.contains(event.target as Node)) closePagePopup();
   };
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') closeSelectionPopup();
+    if (event.key === 'Escape') closePagePopup();
   };
   document.addEventListener('mousedown', onMouseDown, true);
   document.addEventListener('keydown', onKeyDown, true);
-  selectionPopupCleanup = () => {
+  pagePopupCleanup = () => {
     document.removeEventListener('mousedown', onMouseDown, true);
     document.removeEventListener('keydown', onKeyDown, true);
   };
+  if (options.autoCloseMs && options.autoCloseMs > 0) {
+    pagePopupTimer = window.setTimeout(() => closePagePopup(), options.autoCloseMs);
+  }
+}
+
+function showSelectionTranslation(state: {
+  status: 'loading' | 'success' | 'error';
+  text?: string;
+  message?: string;
+}): void {
+  showPagePopup({
+    title: '划词翻译',
+    status: state.status,
+    text:
+      state.status === 'loading'
+        ? '正在翻译…'
+        : state.status === 'error'
+          ? state.message || '翻译失败，请稍后重试'
+          : state.text || '翻译结果为空',
+    anchor: selectionAnchor,
+  });
+}
+
+function stopImagePicker(): void {
+  imagePickerOverlay?.remove();
+  imagePickerHighlight?.remove();
+  imagePickerOverlay = null;
+  imagePickerHighlight = null;
+  imagePickerCleanup?.();
+  imagePickerCleanup = null;
+}
+
+function getTargetImage(target: EventTarget | null): HTMLImageElement | null {
+  if (!(target instanceof Element)) return null;
+  const image = target.closest('img');
+  if (!(image instanceof HTMLImageElement)) return null;
+  const rect = image.getBoundingClientRect();
+  if (rect.width < 8 || rect.height < 8) return null;
+  return image;
+}
+
+/** 在页面上进入图片选择模式：悬停高亮图片，点击选中后开始高清修复并下载。 */
+function startImagePicker(): void {
+  stopImagePicker();
+  closePagePopup();
+  const overlay = document.createElement('div');
+  Object.assign(overlay.style, {
+    position: 'fixed',
+    inset: '0',
+    zIndex: '2147483645',
+    background: 'rgba(17, 24, 39, 0.08)',
+    cursor: 'crosshair',
+    pointerEvents: 'none',
+  });
+  const highlight = document.createElement('div');
+  Object.assign(highlight.style, {
+    position: 'fixed',
+    display: 'none',
+    zIndex: '2147483646',
+    border: '2px solid #2ba55d',
+    background: 'rgba(43, 165, 93, 0.12)',
+    boxShadow: '0 0 0 1px rgba(255, 255, 255, 0.6)',
+    pointerEvents: 'none',
+  });
+  const hint = document.createElement('div');
+  hint.textContent = '请点击要高清修复的图片，按 Esc 取消';
+  Object.assign(hint.style, {
+    position: 'fixed',
+    top: '16px',
+    left: '50%',
+    transform: 'translateX(-50%)',
+    zIndex: '2147483647',
+    padding: '6px 12px',
+    borderRadius: '6px',
+    background: 'rgba(17, 24, 39, 0.88)',
+    color: '#fff',
+    font: '13px/1.5 sans-serif',
+    pointerEvents: 'none',
+    whiteSpace: 'nowrap',
+  });
+  document.body.append(overlay, highlight, hint);
+  imagePickerOverlay = overlay;
+  imagePickerHighlight = highlight;
+
+  const onMove = (event: MouseEvent) => {
+    const image = getTargetImage(event.target);
+    if (!image) {
+      highlight.style.display = 'none';
+      return;
+    }
+    const rect = image.getBoundingClientRect();
+    Object.assign(highlight.style, {
+      display: 'block',
+      left: `${rect.left}px`,
+      top: `${rect.top}px`,
+      width: `${rect.width}px`,
+      height: `${rect.height}px`,
+    });
+  };
+  const onClick = (event: MouseEvent) => {
+    const image = getTargetImage(event.target);
+    if (!image) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    const rect = image.getBoundingClientRect();
+    const imageUrl = image.currentSrc || image.src;
+    const anchor = { left: rect.left, top: rect.top, bottom: rect.bottom };
+    stopImagePicker();
+    hint.remove();
+    void startImageEnhance(imageUrl, anchor);
+  };
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      stopImagePicker();
+      hint.remove();
+    }
+  };
+  document.addEventListener('mousemove', onMove, true);
+  document.addEventListener('click', onClick, true);
+  document.addEventListener('keydown', onKey, true);
+  imagePickerCleanup = () => {
+    document.removeEventListener('mousemove', onMove, true);
+    document.removeEventListener('click', onClick, true);
+    document.removeEventListener('keydown', onKey, true);
+    hint.remove();
+  };
+}
+
+/** 把选中的图片地址传给后台模型处理，完成后由后台下载到本地并更新提示框状态。 */
+async function startImageEnhance(imageUrl: string, anchor: PopupAnchor | null): Promise<void> {
+  if (!imageUrl) return;
+  showPagePopup({
+    title: '图片高清修复',
+    status: 'loading',
+    text: '正在提升分辨率并去除水印…',
+    anchor,
+  });
+  try {
+    const response = (await browser.runtime.sendMessage({
+      kind: 'imageEnhanceRequest',
+      imageUrl,
+    })) as { ok?: boolean; data?: { filename?: string }; error?: { message?: string } };
+    if (!response?.ok) {
+      throw new Error(response?.error?.message || '图片高清修复失败，请稍后重试');
+    }
+    showPagePopup({
+      title: '图片高清修复',
+      status: 'success',
+      text: `已下载到本地：${response.data?.filename ?? '图片'}`,
+      anchor,
+      autoCloseMs: 6000,
+    });
+  } catch (error) {
+    showPagePopup({
+      title: '图片高清修复',
+      status: 'error',
+      text: (error as Error).message || '图片高清修复失败，请稍后重试',
+      anchor,
+    });
+  }
 }
 
 /** 在网页顶层监听设置页保存的自定义快捷键和控制动作，并交给后台或侧边栏处理。 */
@@ -445,6 +621,20 @@ export default defineContentScript({
       true,
     );
 
+    document.addEventListener(
+      'contextmenu',
+      (event) => {
+        const image = getTargetImage(event.target);
+        if (!image) {
+          contextImageAnchor = null;
+          return;
+        }
+        const rect = image.getBoundingClientRect();
+        contextImageAnchor = { left: rect.left, top: rect.top, bottom: rect.bottom };
+      },
+      true,
+    );
+
     browser.runtime.onMessage.addListener((message: unknown) => {
       if (!message || typeof message !== 'object') return undefined;
       const type = (message as { type?: string }).type;
@@ -465,9 +655,22 @@ export default defineContentScript({
           return Promise.resolve({ ok: false, error: (error as Error).message });
         }
       }
+      if (type === 'image-picker-start') {
+        try {
+          startImagePicker();
+          return Promise.resolve({ ok: true });
+        } catch (error) {
+          return Promise.resolve({ ok: false, error: (error as Error).message });
+        }
+      }
+      if (type === 'enhance-image') {
+        const imageUrl = (message as { imageUrl?: string }).imageUrl;
+        if (imageUrl) void startImageEnhance(imageUrl, contextImageAnchor);
+        return Promise.resolve({ ok: true });
+      }
       if (type === 'selection-translate') {
         const payload = message as {
-          status?: SelectionTranslateState['status'];
+          status?: 'loading' | 'success' | 'error';
           text?: string;
           message?: string;
         };

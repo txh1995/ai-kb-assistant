@@ -46,6 +46,7 @@ DEFAULT_SHORTCUTS = [
     ShortcutBindingRead(action=ShortcutAction.capture_ocr, binding="Alt+Shift+S"),
     ShortcutBindingRead(action=ShortcutAction.capture_translate, binding="Alt+Shift+T"),
     ShortcutBindingRead(action=ShortcutAction.capture_prompt, binding="Alt+Shift+G"),
+    ShortcutBindingRead(action=ShortcutAction.image_enhance, binding="Alt+Shift+H"),
     ShortcutBindingRead(action=ShortcutAction.translate_page, binding="Alt+Shift+P"),
     ShortcutBindingRead(action=ShortcutAction.control_browser, binding="Alt+Shift+B"),
 ]

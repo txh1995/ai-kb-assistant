@@ -111,6 +111,16 @@ export async function getActivePageText(): Promise<{
   return { tabId: tab.id, ...response.data };
 }
 
+export async function startImagePicker(): Promise<void> {
+  const tab = await getActiveTab();
+  const response = await sendToTab<{ ok?: boolean; error?: string }>(tab.id, {
+    type: 'image-picker-start',
+  });
+  if (response?.ok === false) {
+    throw new Error(response.error ?? '无法在当前页面启动图片选择，请刷新页面后重试');
+  }
+}
+
 export async function executeBrowserStep(
   tabId: number,
   step: BrowserStep,
