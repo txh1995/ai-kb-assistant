@@ -188,3 +188,20 @@ textarea {
     transform: rotate(360deg);
   }
 }
+/* floating-vue tooltip 主题：与项目深色浮层风格保持一致 */
+.v-popper.v-popper--theme-tooltip .v-popper__inner {
+  background: rgba(17, 24, 39, 0.92);
+  color: #fff;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-family: var(--ff-body);
+  font-size: 12px;
+  line-height: 1.5;
+  max-width: 280px;
+  text-align: left;
+  word-break: break-word;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+}
+.v-popper.v-popper--theme-tooltip .v-popper__arrow-outer {
+  border-color: rgba(17, 24, 39, 0.92);
+}

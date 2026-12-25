@@ -1,5 +1,8 @@
 import '../../assets/global.css';
 import { createApp } from 'vue';
 import OptionsPage from './OptionsPage.vue';
+import { installTooltips } from '../../lib/tooltip';
 
-createApp(OptionsPage).mount('#app');
+const app = createApp(OptionsPage);
+installTooltips(app);
+app.mount('#app');

@@ -16,7 +16,7 @@ const emit = defineEmits<{ (e: 'toggle'): void }>();
     class="mode-toggle"
     :class="{ active }"
     :aria-pressed="active"
-    :title="title ?? label"
+    v-tooltip="title ?? label"
     @click="emit('toggle')"
   >
     <AppIcon :name="icon" :size="14" />

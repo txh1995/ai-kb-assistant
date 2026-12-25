@@ -536,7 +536,7 @@ function onKeydown(event: KeyboardEvent) {
                 <strong>{{
                   captureResult?.mode === 'translate' ? '截图翻译失败' : '截图提取文字失败'
                 }}</strong>
-                <button type="button" title="关闭" @click="closeCaptureError">
+                <button type="button" v-tooltip="'关闭'" @click="closeCaptureError">
                   <AppIcon name="close" :size="12" />
                 </button>
               </div>
@@ -584,7 +584,7 @@ function onKeydown(event: KeyboardEvent) {
                   <button
                     type="button"
                     class="strip-arrow"
-                    title="向左滚动"
+                    v-tooltip="'向左滚动'"
                     :disabled="!canScrollLeft"
                     @click="scrollAttachments(-1)"
                   >
@@ -600,7 +600,7 @@ function onKeydown(event: KeyboardEvent) {
                       :key="item.id"
                       class="attachment-card"
                       :class="{ image: item.isImage }"
-                      :title="item.name"
+                      v-tooltip="item.name"
                     >
                       <span v-if="item.isImage" class="attachment-thumb">
                         <img
@@ -623,7 +623,7 @@ function onKeydown(event: KeyboardEvent) {
                       <button
                         type="button"
                         class="attachment-remove"
-                        :title="`移除 ${item.name}`"
+                        v-tooltip="`移除 ${item.name}`"
                         @click="removeAttachment(item.id)"
                       >
                         <AppIcon name="close" :size="10" />
@@ -633,7 +633,7 @@ function onKeydown(event: KeyboardEvent) {
                   <button
                     type="button"
                     class="strip-arrow"
-                    title="向右滚动"
+                    v-tooltip="'向右滚动'"
                     :disabled="!canScrollRight"
                     @click="scrollAttachments(1)"
                   >
@@ -658,7 +658,7 @@ function onKeydown(event: KeyboardEvent) {
                     <button
                       v-if="streaming"
                       class="send-btn stop-btn"
-                      title="停止生成"
+                      v-tooltip="'停止生成'"
                       @click="stop"
                     >
                       <AppIcon name="stop" :size="12" />
@@ -666,7 +666,7 @@ function onKeydown(event: KeyboardEvent) {
                     <button
                       v-else
                       class="send-btn"
-                      title="发送"
+                      v-tooltip="'发送'"
                       :disabled="!input.trim()"
                       @click="send"
                     >
@@ -700,7 +700,7 @@ function onKeydown(event: KeyboardEvent) {
       <div class="confirm-dialog" role="dialog" aria-modal="true" aria-label="确认添加文件">
         <div class="confirm-head">
           <strong>确认添加文件</strong>
-          <button type="button" class="confirm-close" title="取消" @click="cancelPendingFiles">
+          <button type="button" class="confirm-close" v-tooltip="'取消'" @click="cancelPendingFiles">
             <AppIcon name="close" :size="13" />
           </button>
         </div>
@@ -717,7 +717,7 @@ function onKeydown(event: KeyboardEvent) {
             <button
               type="button"
               class="confirm-item-remove"
-              title="移除"
+              v-tooltip="'移除'"
               @click="removePendingFile(item.id)"
             >
               <AppIcon name="close" :size="11" />

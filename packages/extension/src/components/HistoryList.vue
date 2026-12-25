@@ -148,7 +148,7 @@ async function removeSession(session: Session) {
             <button
               type="button"
               class="session-action"
-              title="重命名"
+              v-tooltip="'重命名'"
               :disabled="busyId === s.id"
               @click.stop="startRename(s)"
             >
@@ -157,7 +157,7 @@ async function removeSession(session: Session) {
             <button
               type="button"
               class="session-action danger"
-              title="删除会话"
+              v-tooltip="'删除会话'"
               :disabled="busyId === s.id"
               @click.stop="removeSession(s)"
             >

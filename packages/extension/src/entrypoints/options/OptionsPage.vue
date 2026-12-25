@@ -341,21 +341,27 @@ function isPresetActive(name: string, presetName: string): boolean {
   return name.trim().toLowerCase() === presetName.toLowerCase();
 }
 
-/** 内容被截断时补充原生 tooltip，移入后可查看完整文本。 */
-function setOverflowTooltip(target: HTMLElement, text: string, overflowing: boolean) {
-  if (overflowing && text) target.title = text;
-  else target.removeAttribute('title');
-}
+/** 仅在文本被截断时显示 tooltip，移入后可查看完整内容。 */
+const providerNameTips = ref<Record<string, string>>({});
+const baseUrlTips = ref<Record<string, string>>({});
 
-function handleProviderNameOverflow(event: MouseEvent, name: string) {
+function handleProviderNameOverflow(event: MouseEvent, provider: ProviderConfig) {
   const button = event.currentTarget as HTMLElement;
   const label = button.querySelector<HTMLElement>('.provider-name');
-  setOverflowTooltip(button, name, !!label && label.scrollWidth > label.clientWidth + 1);
+  const overflowing = !!label && label.scrollWidth > label.clientWidth + 1;
+  providerNameTips.value = {
+    ...providerNameTips.value,
+    [provider.id]: overflowing ? provider.name : '',
+  };
 }
 
-function handleInputOverflow(event: MouseEvent, text: string) {
+function handleInputOverflow(event: MouseEvent, provider: ProviderConfig) {
   const input = event.currentTarget as HTMLInputElement;
-  setOverflowTooltip(input, text, input.scrollWidth > input.clientWidth + 1);
+  const overflowing = input.scrollWidth > input.clientWidth + 1;
+  baseUrlTips.value = {
+    ...baseUrlTips.value,
+    [provider.id]: overflowing ? provider.baseUrl : '',
+  };
 }
 
 /** 删除当前选中的接入表单；至少保留一个 */
@@ -703,7 +709,7 @@ const shortcutLabels: Record<string, string> = {
         <span class="brand-logo"><AppIcon name="ai" :size="14" /></span>
         <span class="brand">AI Assistant</span>
       </div>
-      <button class="icon-btn back-btn" title="返回主页面" @click="closePage">
+      <button class="icon-btn back-btn" v-tooltip="'返回主页面'" @click="closePage">
         <AppIcon name="back" :size="18" />
       </button>
     </header>
@@ -735,13 +741,13 @@ const shortcutLabels: Record<string, string> = {
               <div class="block-head">
                 <h3>API 接入</h3>
                 <div class="head-actions">
-                  <button class="add-provider" title="新增接入" @click="addProvider">
+                  <button class="add-provider" v-tooltip="'新增接入'" @click="addProvider">
                     <AppIcon name="plus" :size="14" />
                   </button>
                   <button
                     v-if="settings.general.providers.length > 1"
                     class="delete-provider"
-                    title="删除选中的接入"
+                    v-tooltip="'删除选中的接入'"
                     :disabled="!selectedProviderId"
                     @click="removeProvider"
                   >
@@ -765,8 +771,12 @@ const shortcutLabels: Record<string, string> = {
                       type="button"
                       class="model-value select-trigger provider-trigger"
                       :aria-expanded="openProviderSelect === p.id"
+                      v-tooltip="{
+                        content: providerNameTips[p.id] ?? '',
+                        disabled: !providerNameTips[p.id],
+                      }"
                       @click.stop="toggleProviderSelect(p.id)"
-                      @mouseenter="handleProviderNameOverflow($event, p.name)"
+                      @mouseenter="handleProviderNameOverflow($event, p)"
                     >
                       <ModelIcon :model="providerIconKey(p.name)" :provider="p.type" :size="14" />
                       <span class="provider-name" :class="{ placeholder: !p.name }">
@@ -832,7 +842,7 @@ const shortcutLabels: Record<string, string> = {
                   />
                   <button
                     class="icon-btn row-icon-btn"
-                    :title="showKey ? '隐藏密钥' : '显示密钥'"
+                    v-tooltip="showKey ? '隐藏密钥' : '显示密钥'"
                     @click="showKey = !showKey"
                   >
                     <AppIcon :name="showKey ? 'eye-off' : 'eye'" :size="15" />
@@ -845,7 +855,11 @@ const shortcutLabels: Record<string, string> = {
                     v-model="p.baseUrl"
                     aria-label="调用 API 地址"
                     placeholder="输入调用 API 地址"
-                    @mouseenter="handleInputOverflow($event, p.baseUrl)"
+                    v-tooltip="{
+                      content: baseUrlTips[p.id] ?? '',
+                      disabled: !baseUrlTips[p.id],
+                    }"
+                    @mouseenter="handleInputOverflow($event, p)"
                   />
                 </div>
               </div>
@@ -892,13 +906,13 @@ const shortcutLabels: Record<string, string> = {
             <div class="model-config-head">
               <h3>模型配置</h3>
               <div class="head-actions">
-                <button class="add-model" title="新增模型配置" @click="addModelConfig">
+                <button class="add-model" v-tooltip="'新增模型配置'" @click="addModelConfig">
                   <AppIcon name="plus" :size="14" />
                 </button>
                 <button
                   v-if="settings.model.configs.length > 1"
                   class="delete-provider delete-model"
-                  title="删除选中的模型配置"
+                  v-tooltip="'删除选中的模型配置'"
                   :disabled="!selectedModelConfigId"
                   @click="removeModelConfig"
                 >
@@ -921,7 +935,10 @@ const shortcutLabels: Record<string, string> = {
                     type="button"
                     class="model-value select-trigger model-provider-trigger"
                     :aria-expanded="isModelSelectOpen(config, 'provider')"
-                    :title="configProviderName(config)"
+                    v-tooltip="{
+                      content: configProviderName(config),
+                      disabled: !configProviderName(config),
+                    }"
                     @click="toggleModelSelect(config, 'provider')"
                   >
                     <ModelIcon
@@ -974,7 +991,7 @@ const shortcutLabels: Record<string, string> = {
                     type="button"
                     class="model-value select-trigger model-provider-trigger"
                     :aria-expanded="isModelSelectOpen(config, 'model')"
-                    :title="config.model"
+                    v-tooltip="{ content: config.model, disabled: !config.model }"
                     @click="toggleModelSelect(config, 'model')"
                   >
                     <ModelIcon
@@ -1014,7 +1031,7 @@ const shortcutLabels: Record<string, string> = {
                           v-if="customModelsForProvider(configProviderId(config)).includes(option)"
                           class="custom-model-remove"
                           role="button"
-                          :title="`删除自定义模型 ${option}`"
+                          v-tooltip="`删除自定义模型 ${option}`"
                           @click.stop="void removeCustomModel(configProviderId(config), option)"
                         >
                           <AppIcon name="close" :size="12" />
@@ -1200,7 +1217,7 @@ const shortcutLabels: Record<string, string> = {
                 <button
                   class="shortcut-key"
                   :class="{ capturing: capturing === s.action }"
-                  title="点击录入快捷键，按 Esc 取消"
+                  v-tooltip="'点击录入快捷键，按 Esc 取消'"
                   @click="startCapture(s.action)"
                 >
                   {{ capturing === s.action ? '请按键…' : formatBinding(s.binding) }}

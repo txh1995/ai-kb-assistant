@@ -141,7 +141,13 @@ async function copyModel() {
 
 <template>
   <header class="app-header" :class="{ dark: theme === 'dark' }">
-    <div class="model-chip" :title="`当前接入：${provider === 'local' ? '本地模型' : '官方 API'}`">
+    <div
+      class="model-chip"
+      v-tooltip="{
+        content: `当前接入：${provider === 'local' ? '本地模型' : '官方 API'}`,
+        disabled: modelMenuOpen,
+      }"
+    >
       <span class="chip-icon" :class="{ branded: currentIcon }">
         <ModelIcon :model="currentModel" :provider="provider" :size="13" />
       </span>
@@ -175,7 +181,7 @@ async function copyModel() {
       <span
         class="chip-copy"
         role="button"
-        :title="copied ? '已复制' : '复制模型名'"
+        v-tooltip="copied ? '已复制' : '复制模型名'"
         @click="copyModel"
       >
         <AppIcon name="copy" :size="12" />
@@ -184,12 +190,12 @@ async function copyModel() {
     <div class="spacer" />
     <button
       class="header-icon"
-      :title="theme === 'light' ? '切换深色' : '切换浅色'"
+      v-tooltip="theme === 'light' ? '切换深色' : '切换浅色'"
       @click="toggleTheme"
     >
       <AppIcon :name="theme === 'light' ? 'moon' : 'sun'" :size="16" />
     </button>
-    <button class="header-icon" title="设置" @click="emit('open-settings')">
+    <button class="header-icon" v-tooltip="'设置'" @click="emit('open-settings')">
       <AppIcon name="settings" :size="16" />
     </button>
   </header>

@@ -58,7 +58,7 @@ async function copy() {
           </div>
 
           <div v-if="message.status === 'done'" class="actions">
-            <button class="copy-btn" :title="copied ? '已复制' : '复制'" @click="copy">
+            <button class="copy-btn" v-tooltip="copied ? '已复制' : '复制'" @click="copy">
               <AppIcon name="copy" :size="13" />
               <span>{{ copied ? '已复制' : '复制' }}</span>
             </button>

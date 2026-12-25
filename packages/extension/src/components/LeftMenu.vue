@@ -31,7 +31,7 @@ function onAction(action: MenuAction) {
       :key="item.action"
       class="icon-btn menu-item"
       :class="{ active: active === item.action }"
-      :title="item.label"
+      v-tooltip="item.label"
       @click="onAction(item.action)"
     >
       <AppIcon :name="item.icon" :size="19" />
