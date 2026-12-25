@@ -2,8 +2,11 @@
 
 import asyncio
 import json
+import os
+import tempfile
 import unittest
 import urllib.error
+from pathlib import Path
 from unittest.mock import patch
 
 from fastapi import HTTPException
@@ -20,6 +23,8 @@ from ai_kb_assistant.api.errors import (
     validation_exception_handler,
 )
 from ai_kb_assistant.api.routers import tools as tools_router
+from ai_kb_assistant.api.routers import settings as settings_router
+from ai_kb_assistant.api.routers.settings import update_api_token
 from ai_kb_assistant.api.routers.sessions import (
     create_session,
     delete_session,
@@ -27,8 +32,14 @@ from ai_kb_assistant.api.routers.sessions import (
     list_sessions,
     update_session,
 )
+from ai_kb_assistant import config as config_module
 from ai_kb_assistant.config import Settings as ServerSettings
-from ai_kb_assistant.core.settings import load_settings, reset_settings, save_settings
+from ai_kb_assistant.core.settings import (
+    load_settings,
+    reset_settings,
+    rotate_secret_passphrase,
+    save_settings,
+)
 from ai_kb_assistant.db import models  # noqa: F401  注册表结构
 from ai_kb_assistant.schemas import (
     ChatRequest,
@@ -39,7 +50,7 @@ from ai_kb_assistant.schemas import (
     StopRequest,
     TranslateRequest,
 )
-from ai_kb_assistant.schemas.settings import SettingsWrite
+from ai_kb_assistant.schemas.settings import ApiTokenWrite, SettingsWrite
 
 PASSPHRASE = "test-token"
 
@@ -145,6 +156,70 @@ class ProviderSwitchTestCase(unittest.TestCase):
         self.assertEqual(provider.name, "")
         self.assertEqual(provider.baseUrl, "")
         self.assertEqual(provider.model, "")
+
+    def test_rotate_passphrase_reencrypts_stored_provider_key(self) -> None:
+        initial = {
+            "id": "local-default",
+            "type": "official",
+            "name": "DeepSeek",
+            "baseUrl": "https://api.deepseek.com",
+            "model": "deepseek-chat",
+        }
+        save_settings(self.session, self._write(initial, "sk-secret"), PASSPHRASE)
+        rotate_secret_passphrase(self.session, PASSPHRASE, "new-token")
+        self.assertEqual(
+            load_settings(self.session, "new-token").general.providers[0].apiKey, "sk-secret"
+        )
+        self.assertEqual(load_settings(self.session, PASSPHRASE).general.providers[0].apiKey, "")
+
+    def test_update_api_token_route_rotates_and_persists(self) -> None:
+        initial = {
+            "id": "local-default",
+            "type": "official",
+            "name": "DeepSeek",
+            "baseUrl": "https://api.deepseek.com",
+            "model": "deepseek-chat",
+        }
+        save_settings(self.session, self._write(initial, "sk-secret"), PASSPHRASE)
+        with patch.object(settings_router, "set_api_token") as setter:
+            result = update_api_token(
+                ApiTokenWrite(apiToken="new-token"),
+                session=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertTrue(result.ok)
+        setter.assert_called_once_with("new-token")
+        self.assertEqual(
+            load_settings(self.session, "new-token").general.providers[0].apiKey, "sk-secret"
+        )
+
+    def test_api_token_write_rejects_whitespace(self) -> None:
+        with self.assertRaises(Exception):
+            ApiTokenWrite(apiToken="bad token")
+        with self.assertRaises(Exception):
+            ApiTokenWrite(apiToken="bad\ntoken")
+
+
+class ApiTokenConfigTestCase(unittest.TestCase):
+    def test_set_api_token_updates_env_without_touching_others(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            env_file = Path(temp_dir) / ".env"
+            env_file.write_text(
+                "DEEPSEEK_API_KEY=sk-test\nAPI_TOKEN=old-token\nDATABASE_URL=sqlite:///test.db\n",
+                encoding="utf-8",
+            )
+            with (
+                patch.object(config_module, "ENV_FILE", env_file),
+                patch.dict(os.environ, {}, clear=False),
+            ):
+                os.environ.pop("API_TOKEN", None)
+                config_module.set_api_token("new-token")
+                self.assertEqual(
+                    env_file.read_text(encoding="utf-8"),
+                    "DEEPSEEK_API_KEY=sk-test\nAPI_TOKEN=new-token\nDATABASE_URL=sqlite:///test.db\n",
+                )
+                self.assertEqual(config_module.get_settings().api_token, "new-token")
+                config_module.get_settings.cache_clear()
 
 
 class ModelListByProviderTestCase(unittest.TestCase):

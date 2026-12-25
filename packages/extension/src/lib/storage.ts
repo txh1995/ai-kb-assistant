@@ -186,9 +186,37 @@ export async function getSettings(): Promise<Settings> {
   }
 }
 
-/** 保存设置到后端，成功后再更新本地令牌与缓存，返回后端真实持久化的设置。 */
+/** 校验令牌格式：需为不含空白/换行的可见 ASCII，与后端校验保持一致。 */
+function validateApiToken(token: string): string {
+  const trimmed = token.trim();
+  if (!trimmed) throw new Error('保存失败：API Token 不能为空');
+  if (trimmed.length > 256) throw new Error('保存失败：API Token 长度不能超过 256 个字符');
+  if (!/^[\x21-\x7E]+$/.test(trimmed)) {
+    throw new Error('保存失败：API Token 仅支持不含空格的可见 ASCII 字符');
+  }
+  return trimmed;
+}
+
+/** 保存设置到后端，令牌有变化时先同步修改后端 .env，再更新本地令牌与缓存。 */
 export async function saveSettings(settings: Settings): Promise<Settings> {
-  const token = settings.apiToken?.trim() || (await getApiToken());
+  const currentToken = await getApiToken();
+  const token = settings.apiToken?.trim()
+    ? validateApiToken(settings.apiToken)
+    : currentToken;
+  if (token !== currentToken) {
+    try {
+      await api.updateApiToken(token);
+    } catch (e) {
+      const code = (e as { apiError?: { code?: string } }).apiError?.code;
+      if (code === 'UNAUTHORIZED' || (e as Error).message.includes('UNAUTHORIZED')) {
+        throw new Error('保存失败：当前本地接入令牌与后端不一致，无法修改 API Token', {
+          cause: e,
+        });
+      }
+      throw e;
+    }
+    await browser.storage.local.set({ [TOKEN_KEY]: token });
+  }
   const payload = mergeSettings(settings, token);
   let remote: Settings;
   try {
@@ -196,7 +224,7 @@ export async function saveSettings(settings: Settings): Promise<Settings> {
   } catch (e) {
     const code = (e as { apiError?: { code?: string } }).apiError?.code;
     if (code === 'UNAUTHORIZED' || (e as Error).message.includes('UNAUTHORIZED')) {
-      throw new Error('保存失败：设置页中的 API Token 与本地后端 .env 中的 API_TOKEN 不一致', {
+      throw new Error('保存失败：本地接入令牌与后端不一致，请重新填写正确令牌', {
         cause: e,
       });
     }

@@ -5,6 +5,8 @@ from .chat import ChatAck, ChatRequest, ModelRead, StopRequest
 from .errors import ErrorResponse
 from .session import MessageRead, SessionCreate, SessionDetail, SessionRead, SessionUpdate
 from .settings import (
+    ApiTokenRead,
+    ApiTokenWrite,
     GeneralSettingsRead,
     ModelSettingsRead,
     ProviderCreate,
@@ -18,6 +20,8 @@ from .settings import (
 from .tools import OcrRequest, OcrResponse, TranslateRequest, TranslateResponse
 
 __all__ = [
+    "ApiTokenRead",
+    "ApiTokenWrite",
     "BillingSummary",
     "ChatAck",
     "ChatRequest",

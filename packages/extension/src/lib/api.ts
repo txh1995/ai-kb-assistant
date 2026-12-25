@@ -134,6 +134,13 @@ export const api = {
       path: '/settings/reset',
       body: { scope },
     }),
+  updateApiToken: (apiToken: string) =>
+    callBackground<{ ok: boolean }>({
+      kind: 'api',
+      method: 'PUT',
+      path: '/settings/api-token',
+      body: { apiToken },
+    }),
 
   providers: () =>
     callBackground<ProviderConfig[]>({ kind: 'api', method: 'GET', path: '/settings/providers' }),

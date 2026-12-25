@@ -1,9 +1,10 @@
 """设置接口 Pydantic 模型。"""
 
+import re
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ProviderType(str, Enum):
@@ -104,3 +105,20 @@ class SettingsWrite(BaseModel):
 
 class ResetRequest(BaseModel):
     scope: Literal["general", "model", "shortcuts", "theme"] | None = None
+
+
+class ApiTokenWrite(BaseModel):
+    """页面直接设置本地接入令牌；仅允许可见 ASCII，避免请求头与 .env 注入问题。"""
+
+    apiToken: str = Field(min_length=1, max_length=256)
+
+    @field_validator("apiToken")
+    @classmethod
+    def validate_api_token(cls, value: str) -> str:
+        if not re.fullmatch(r"[\x21-\x7E]+", value):
+            raise ValueError("API Token 仅支持不含空格的可见 ASCII 字符")
+        return value
+
+
+class ApiTokenRead(BaseModel):
+    ok: bool = True

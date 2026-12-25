@@ -246,3 +246,20 @@ def add_provider(
         passphrase,
     )
     return updated.general.providers
+
+
+def rotate_secret_passphrase(session: Session, old_passphrase: str, new_passphrase: str) -> None:
+    """更换接入令牌时，用旧口令解密并用新口令重加密已保存的提供商密钥。"""
+    changed = False
+    for row in session.exec(select(ApiProvider)).all():
+        if not row.api_key_enc:
+            continue
+        try:
+            plain = decrypt_secret(row.api_key_enc, old_passphrase)
+        except ValueError:
+            # 旧密钥已无法解密时保持原样，避免破坏已有数据
+            continue
+        row.api_key_enc = encrypt_secret(plain, new_passphrase)
+        changed = True
+    if changed:
+        session.commit()

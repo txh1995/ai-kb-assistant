@@ -48,6 +48,7 @@ const billing = ref<BillingSummary | null>(null);
 const billingLoading = ref(false);
 const billingError = ref('');
 const showKey = ref(false);
+const showToken = ref(false);
 const saved = ref(false);
 const saveError = ref('');
 const shortcutError = ref('');
@@ -887,14 +888,26 @@ const shortcutLabels: Record<string, string> = {
             <h3>本地接入令牌</h3>
             <label class="token-label">
               <span>API Token</span>
-              <input
-                v-model="settings.apiToken"
-                type="password"
-                placeholder="与本地后端 .env 中 API_TOKEN 一致"
-                autocomplete="off"
-              />
+              <div class="token-input-row">
+                <input
+                  v-model="settings.apiToken"
+                  :type="showToken ? 'text' : 'password'"
+                  placeholder="输入本地接入令牌（同步写入后端 .env）"
+                  autocomplete="off"
+                />
+                <button
+                  class="icon-btn row-icon-btn"
+                  type="button"
+                  v-tooltip="showToken ? '隐藏令牌' : '显示令牌'"
+                  @click.prevent="showToken = !showToken"
+                >
+                  <AppIcon :name="showToken ? 'eye-off' : 'eye'" :size="15" />
+                </button>
+              </div>
             </label>
-            <p class="hint">用于校验 X-API-Token，防止本机其它网页误触本地接口。</p>
+            <p class="hint">
+              保存设置时会同步写入本地后端 .env 的 API_TOKEN，后续请求自动携带 X-API-Token。
+            </p>
           </section>
         </template>
 
@@ -2111,6 +2124,32 @@ label select:focus {
   display: block;
   color: var(--color-muted);
   font-size: var(--fs-small);
+}
+.token-input-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+  margin-top: 6px;
+  padding: 0 6px 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+.token-input-row:focus-within {
+  border-color: var(--color-primary);
+}
+.token-input-row input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--fs-body);
+}
+.token-input-row input::placeholder {
+  color: var(--color-muted);
 }
 /* ---- 账单 ---- */
 .billing-shell {
