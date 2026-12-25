@@ -283,3 +283,26 @@ export async function saveCaptureResult(result: Omit<CaptureResult, 'updatedAt'>
 export async function clearCaptureResult(): Promise<void> {
   await browser.storage.local.remove(CAPTURE_KEY);
 }
+
+/** 划词助手：右键“添加到输入框”写入的待处理文本，侧边栏打开或收到变更后消费。 */
+export interface PendingSelection {
+  text: string;
+  updatedAt: number;
+}
+
+const PENDING_SELECTION_KEY = 'pendingSelection';
+
+export async function getPendingSelection(): Promise<PendingSelection | null> {
+  const stored = await browser.storage.local.get(PENDING_SELECTION_KEY);
+  return (stored[PENDING_SELECTION_KEY] as PendingSelection | undefined) ?? null;
+}
+
+export async function savePendingSelection(text: string): Promise<void> {
+  await browser.storage.local.set({
+    [PENDING_SELECTION_KEY]: { text, updatedAt: Date.now() } satisfies PendingSelection,
+  });
+}
+
+export async function clearPendingSelection(): Promise<void> {
+  await browser.storage.local.remove(PENDING_SELECTION_KEY);
+}

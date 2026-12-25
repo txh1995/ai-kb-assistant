@@ -12,9 +12,12 @@ import { startShortcutListener, type ShortcutBinding } from '../../lib/shortcut-
 import { callBackground, streamChat, type CaptureMode } from '../../lib/messaging';
 import {
   clearCaptureResult,
+  clearPendingSelection,
   getCaptureResult,
+  getPendingSelection,
   getSettings,
   type CaptureResult,
+  type PendingSelection,
 } from '../../lib/storage';
 import type { Message, StreamEvent, Session } from '@ai-kb-assistant/shared';
 
@@ -35,6 +38,8 @@ const captureError = ref('');
 let captureErrorTimer: ReturnType<typeof setTimeout> | null = null;
 let captureProcessingTimer: ReturnType<typeof setTimeout> | null = null;
 const chatArea = ref<HTMLElement | null>(null);
+const inputEl = ref<HTMLTextAreaElement | null>(null);
+let lastSelectionAt = 0;
 let disconnect: (() => void) | null = null;
 let shortcutBindings: ShortcutBinding[] = [];
 
@@ -146,6 +151,22 @@ async function cancelCapture() {
   await clearCaptureResult();
 }
 
+/** 消费划词助手写入的待处理文本：切回对话页并追加到输入框。 */
+async function consumePendingSelection(pending: PendingSelection | null | undefined) {
+  if (!pending?.text || pending.updatedAt <= lastSelectionAt) return;
+  lastSelectionAt = pending.updatedAt;
+  const text = pending.text.trim();
+  if (!text) return;
+  view.value = 'chat';
+  activeMenu.value = 'new';
+  hideCaptureError();
+  const current = input.value.trim();
+  input.value = current ? `${current}\n${text}` : text;
+  await clearPendingSelection();
+  await nextTick();
+  inputEl.value?.focus();
+}
+
 function applyCaptureResult(result: CaptureResult) {
   // 只要收到任何返回（识别结果 / 错误 / 取消 / 处理中），先关闭当前 loading
   setCaptureProcessing(false);
@@ -252,6 +273,23 @@ onMounted(async () => {
     settings.model.reasoningLevel !== '标准推理';
   messages.value = [];
 
+  browser.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return;
+    if (changes.captureResult) {
+      // 任何返回都先关闭 loading，再处理结果 / 错误 / 取消
+      setCaptureProcessing(false);
+      const value = changes.captureResult.newValue as CaptureResult | undefined;
+      if (value) applyCaptureResult(value);
+    }
+    if (changes.pendingSelection) {
+      void consumePendingSelection(
+        changes.pendingSelection.newValue as PendingSelection | undefined,
+      );
+    }
+    const updated = changes.settings?.newValue as { shortcuts?: ShortcutBinding[] } | undefined;
+    if (updated?.shortcuts) shortcutBindings = updated.shortcuts;
+  });
+
   const stored = await getCaptureResult();
   if (stored?.processing) {
     setCaptureProcessing(false);
@@ -259,16 +297,7 @@ onMounted(async () => {
   } else if (stored) {
     applyCaptureResult(stored);
   }
-  browser.storage.onChanged.addListener((changes) => {
-    if (changes.captureResult) {
-      // 任何返回都先关闭 loading，再处理结果 / 错误 / 取消
-      setCaptureProcessing(false);
-      const value = changes.captureResult.newValue as CaptureResult | undefined;
-      if (value) applyCaptureResult(value);
-    }
-    const updated = changes.settings?.newValue as { shortcuts?: ShortcutBinding[] } | undefined;
-    if (updated?.shortcuts) shortcutBindings = updated.shortcuts;
-  });
+  await consumePendingSelection(await getPendingSelection());
 });
 
 onUnmounted(() => {
@@ -640,7 +669,13 @@ function onKeydown(event: KeyboardEvent) {
                     <AppIcon name="back" :size="14" class="flip" />
                   </button>
                 </div>
-                <textarea v-model="input" rows="2" placeholder="向 AI 提问…" @keydown="onKeydown" />
+                <textarea
+                  ref="inputEl"
+                  v-model="input"
+                  rows="2"
+                  placeholder="向 AI 提问…"
+                  @keydown="onKeydown"
+                />
                 <div class="composer-tools">
                   <ModeToggle
                     label="深度思考"

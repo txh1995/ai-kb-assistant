@@ -877,7 +877,7 @@ const shortcutLabels: Record<string, string> = {
               <label class="switch-row">
                 <span class="switch-label">
                   <strong>划词辅助助手</strong>
-                  <small>选中文本后弹出快捷操作菜单</small>
+                  <small>选中文本后右键可添加到插件输入框</small>
                 </span>
                 <input type="checkbox" v-model="settings.general.wordSelectionAssistant" />
               </label>
@@ -2088,9 +2088,11 @@ label select:focus {
 .switch-row input[type='checkbox'] {
   appearance: none;
   flex-shrink: 0;
+  align-self: center;
   width: 34px;
   height: 20px;
   margin: 0;
+  padding: 0;
   border-radius: 10px;
   background: var(--color-border);
   position: relative;
@@ -2100,20 +2102,21 @@ label select:focus {
 .switch-row input[type='checkbox']::after {
   content: '';
   position: absolute;
-  top: 2px;
+  top: 50%;
   left: 2px;
   width: 16px;
   height: 16px;
   border-radius: 50%;
   background: #fff;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transform: translateY(-50%);
   transition: transform 0.18s;
 }
 .switch-row input[type='checkbox']:checked {
   background: var(--color-primary);
 }
 .switch-row input[type='checkbox']:checked::after {
-  transform: translateX(14px);
+  transform: translate(14px, -50%);
 }
 
 /* ---- 本地令牌 ---- */

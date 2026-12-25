@@ -1,6 +1,6 @@
 import { browser, type Browser } from 'wxt/browser';
 import type { ApiError, StreamEvent } from '@ai-kb-assistant/shared';
-import { saveCaptureResult } from '../lib/storage';
+import { saveCaptureResult, savePendingSelection } from '../lib/storage';
 import type { CaptureMode, RuntimeRequest, RuntimeResponse } from '../lib/messaging';
 import {
   HttpError,
@@ -12,6 +12,58 @@ import {
 } from '../lib/http';
 
 export default defineBackground(() => {
+  const ADD_SELECTION_MENU_ID = 'ai-assistant-add-selection';
+  const ADD_SELECTION_MENU_TITLE = '添加到 AI Assistant 输入框';
+
+  /** 根据“划词辅助助手”开关重建右键菜单，确保菜单项始终存在。 */
+  function syncSelectionMenu(visible: boolean) {
+    browser.contextMenus.removeAll(() => {
+      if (!visible) return;
+      browser.contextMenus.create({
+        id: ADD_SELECTION_MENU_ID,
+        title: ADD_SELECTION_MENU_TITLE,
+        contexts: ['selection'],
+      });
+    });
+  }
+
+  async function refreshSelectionMenu() {
+    const stored = await browser.storage.local.get('settings');
+    const settings = stored.settings as
+      | { general?: { wordSelectionAssistant?: boolean } }
+      | undefined;
+    syncSelectionMenu(settings?.general?.wordSelectionAssistant !== false);
+  }
+
+  browser.contextMenus.onClicked.addListener((info, tab) => {
+    if (info.menuItemId !== ADD_SELECTION_MENU_ID) return;
+    const trimmed = (info.selectionText ?? '').trim();
+    if (!trimmed) return;
+    // 必须在用户手势的同一任务内调用 sidePanel.open，避免等待存储后手势失效
+    void savePendingSelection(trimmed);
+    if (tab?.id != null) {
+      void browser.sidePanel.open({ tabId: tab.id }).catch(() => undefined);
+      return;
+    }
+    void browser.tabs.query({ active: true, currentWindow: true }).then(([activeTab]) => {
+      if (activeTab?.id != null) {
+        void browser.sidePanel.open({ tabId: activeTab.id }).catch(() => undefined);
+      }
+    });
+  });
+
+  void refreshSelectionMenu();
+  browser.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !changes.settings) return;
+    const oldEnabled =
+      (changes.settings.oldValue as { general?: { wordSelectionAssistant?: boolean } } | undefined)
+        ?.general?.wordSelectionAssistant !== false;
+    const newEnabled =
+      (changes.settings.newValue as { general?: { wordSelectionAssistant?: boolean } } | undefined)
+        ?.general?.wordSelectionAssistant !== false;
+    if (oldEnabled !== newEnabled) syncSelectionMenu(newEnabled);
+  });
+
   /** 统一走 http 拦截器：注入鉴权头、解析错误并本地化中文提示。 */
   async function request(
     method: HttpMethod,
