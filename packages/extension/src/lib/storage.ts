@@ -35,6 +35,7 @@ export const DEFAULT_SETTINGS: Settings = {
   shortcuts: [
     { action: 'capture_ocr', binding: 'Alt+Shift+S' },
     { action: 'capture_translate', binding: 'Alt+Shift+T' },
+    { action: 'capture_prompt', binding: 'Alt+Shift+G' },
     { action: 'translate_page', binding: 'Alt+Shift+P' },
     { action: 'control_browser', binding: 'Alt+Shift+B' },
   ],

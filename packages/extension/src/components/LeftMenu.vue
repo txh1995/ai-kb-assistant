@@ -7,6 +7,7 @@ export type MenuAction =
   | 'ocr'
   | 'translate'
   | 'translate_page'
+  | 'prompt'
   | 'browser'
   | 'upload';
 
@@ -15,7 +16,15 @@ const emit = defineEmits<{ (e: 'action', action: MenuAction): void }>();
 
 const items: {
   action: MenuAction;
-  icon: 'new' | 'history' | 'ocr' | 'translate' | 'page-translate' | 'browser' | 'upload';
+  icon:
+    | 'new'
+    | 'history'
+    | 'ocr'
+    | 'translate'
+    | 'page-translate'
+    | 'capture-prompt'
+    | 'browser'
+    | 'upload';
   label: string;
 }[] = [
   { action: 'new', icon: 'new', label: '新增会话任务' },
@@ -23,6 +32,7 @@ const items: {
   { action: 'ocr', icon: 'ocr', label: '截图提取文字' },
   { action: 'translate', icon: 'translate', label: '截图翻译文字' },
   { action: 'translate_page', icon: 'page-translate', label: '翻译整页' },
+  { action: 'prompt', icon: 'capture-prompt', label: '区域截图生成提示词' },
   { action: 'browser', icon: 'browser', label: '插件控制浏览器模式' },
   { action: 'upload', icon: 'upload', label: '文件上传到当前会话框' },
 ];

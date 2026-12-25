@@ -27,7 +27,14 @@ from .settings import (
     SettingsWrite,
     ShortcutBindingRead,
 )
-from .tools import OcrRequest, OcrResponse, TranslateRequest, TranslateResponse
+from .tools import (
+    OcrRequest,
+    OcrResponse,
+    PromptRequest,
+    PromptResponse,
+    TranslateRequest,
+    TranslateResponse,
+)
 
 __all__ = [
     "ApiTokenRead",
@@ -49,6 +56,8 @@ __all__ = [
     "OcrResponse",
     "ProviderCreate",
     "ProviderRead",
+    "PromptRequest",
+    "PromptResponse",
     "ProviderWrite",
     "ResetRequest",
     "SessionCreate",

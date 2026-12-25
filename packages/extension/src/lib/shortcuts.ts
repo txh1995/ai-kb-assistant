@@ -3,6 +3,7 @@
 export type ShortcutActionName =
   | 'capture_ocr'
   | 'capture_translate'
+  | 'capture_prompt'
   | 'translate_page'
   | 'control_browser';
 

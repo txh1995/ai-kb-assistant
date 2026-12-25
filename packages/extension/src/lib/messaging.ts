@@ -8,7 +8,7 @@ import { localizeApiError } from './http';
  * 页面侧统一拆包 RuntimeResponse，保证错误结构一致。
  */
 
-export type CaptureMode = 'ocr' | 'translate';
+export type CaptureMode = 'ocr' | 'translate' | 'prompt';
 
 export type RuntimeRequest =
   | {
@@ -35,7 +35,12 @@ export type RuntimeRequest =
   | { kind: 'captureResult'; mode: CaptureMode; image: string }
   | {
       kind: 'shortcut';
-      action: 'capture_ocr' | 'capture_translate' | 'translate_page' | 'control_browser';
+      action:
+        | 'capture_ocr'
+        | 'capture_translate'
+        | 'capture_prompt'
+        | 'translate_page'
+        | 'control_browser';
     };
 
 export interface RuntimeResponse<T = unknown> {

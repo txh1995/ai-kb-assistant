@@ -20,6 +20,7 @@ class Theme(str, Enum):
 class ShortcutAction(str, Enum):
     capture_ocr = "capture_ocr"
     capture_translate = "capture_translate"
+    capture_prompt = "capture_prompt"
     translate_page = "translate_page"
     control_browser = "control_browser"
 

@@ -262,6 +262,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tools/prompt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Prompt */
+        post: operations["prompt_tools_prompt_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/billing/summary": {
         parameters: {
             query?: never;
@@ -590,6 +607,26 @@ export interface components {
             /** Text */
             text: string;
         };
+        /** PromptRequest */
+        PromptRequest: {
+            /**
+             * Image
+             * @description PNG 图片的 base64 data URL
+             */
+            image?: string | null;
+            /**
+             * Text
+             * @description 用于生成提示词的纯文本
+             */
+            text?: string | null;
+        };
+        /** PromptResponse */
+        PromptResponse: {
+            /** Text */
+            text: string;
+            /** Source Text */
+            source_text?: string | null;
+        };
         /** ProviderCreate */
         ProviderCreate: {
             /** Id */
@@ -705,7 +742,7 @@ export interface components {
          * ShortcutAction
          * @enum {string}
          */
-        ShortcutAction: "capture_ocr" | "capture_translate" | "translate_page" | "control_browser";
+        ShortcutAction: "capture_ocr" | "capture_translate" | "capture_prompt" | "translate_page" | "control_browser";
         /** ShortcutBindingRead */
         ShortcutBindingRead: {
             action: components["schemas"]["ShortcutAction"];
@@ -1392,6 +1429,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TranslateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    prompt_tools_prompt_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromptRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptResponse"];
                 };
             };
             /** @description Validation Error */

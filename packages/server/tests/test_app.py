@@ -49,6 +49,7 @@ from ai_kb_assistant.schemas import (
     ChatRequest,
     ModelRead,
     OcrRequest,
+    PromptRequest,
     SessionCreate,
     SessionUpdate,
     StopRequest,
@@ -532,6 +533,7 @@ class ShortcutSettingsTestCase(unittest.TestCase):
         self.assertEqual([item.binding for item in reset.shortcuts], [
             "Alt+Shift+S",
             "Alt+Shift+T",
+            "Alt+Shift+G",
             "Alt+Shift+P",
             "Alt+Shift+B",
         ])
@@ -751,6 +753,23 @@ class OcrAndTranslateTestCase(unittest.TestCase):
         self.assertEqual(response.text, "你好")
         self.assertEqual(response.source_text, "Hello")
         self.assertIn("简体中文", chat.call_args.args[1]["messages"][0]["content"])
+
+    def test_prompt_route_returns_generated_prompt_and_source_text(self) -> None:
+        with (
+            patch.object(tools_router, "extract_text", return_value="一只橘猫在窗台晒太阳"),
+            patch.object(tools_router, "_generate_prompt", return_value="一只橘猫在城市窗台晒太阳，暖色阳光") as generate,
+        ):
+            response = tools_router.prompt(
+                PromptRequest(image=self.IMAGE),
+            )
+        self.assertEqual(response.source_text, "一只橘猫在窗台晒太阳")
+        self.assertIn("橘猫", response.text)
+        generate.assert_called_once_with("一只橘猫在窗台晒太阳")
+
+    def test_prompt_route_requires_text(self) -> None:
+        with self.assertRaises(HTTPException) as ctx:
+            tools_router.prompt(PromptRequest(text="   "))
+        self.assertEqual(ctx.exception.status_code, 400)
 
     def test_translate_route_without_model_reports_clear_error(self) -> None:
         with (

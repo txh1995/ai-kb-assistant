@@ -7,6 +7,7 @@ const props = defineProps<{
     | 'ocr'
     | 'translate'
     | 'page-translate'
+    | 'capture-prompt'
     | 'browser'
     | 'upload'
     | 'settings'
@@ -84,7 +85,9 @@ const paths: Record<string, string> = {
   wand: 'M5 19l10-10M13 7l4 4M17 3l.7 1.7L19.5 5.5l-1.8.7L17 8l-.7-1.8-1.8-.7 1.8-.7L17 3zM6 3l.4 1.1 1.1.4-1.1.4L6 6l-.4-1.1L4.5 4.5l1.1-.4L6 3z',
   file: 'M7 3h7l4 4v14H7zM14 3v5h5M10 12h5M10 16h5',
   'page-translate':
-    'M6 3h8l4 4v14H6zM14 3v4h4M9 11h4M11 10v4M9.5 12.5h3M14.5 18l1.3-3 1.3 3M15 17h2.2',
+    'M6 3h8l4 4v14H6zM14 3v4h4M12 17.2a4.1 4.1 0 1 0 0-8.2 4.1 4.1 0 0 0 0 8.2zM7.9 13.1h8.2M12 9c1.2 1.1 1.2 3.1 0 4.2M12 9c-1.2 1.1-1.2 3.1 0 4.2',
+  'capture-prompt':
+    'M4 9V5h4M16 5h4v4M20 15v4h-4M8 19H4v-4M12 8.4l1.1 2.5 2.5 1.1-2.5 1.1L12 15.6l-1.1-2.5L8.4 12l2.5-1.1L12 8.4z',
   edit: 'M4 20h4L20 8l-4-4L4 16v4zM14 6l4 4',
   close: 'M6 6l12 12M18 6L6 18',
 };

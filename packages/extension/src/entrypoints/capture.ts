@@ -62,7 +62,9 @@ export default defineUnlistedScript(() => {
       hint.textContent =
         mode === 'translate'
           ? '请在页面上拖拽选择要翻译的区域，按 Esc 取消'
-          : '请在页面上拖拽选择要提取文字的区域，按 Esc 取消';
+          : mode === 'prompt'
+            ? '请在页面上拖拽选择要生成提示词的区域，按 Esc 取消'
+            : '请在页面上拖拽选择要提取文字的区域，按 Esc 取消';
       Object.assign(hint.style, {
         position: 'absolute',
         top: '16px',

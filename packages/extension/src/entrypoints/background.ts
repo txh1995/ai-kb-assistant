@@ -302,13 +302,21 @@ export default defineBackground(() => {
   async function handleCaptureResult(mode: CaptureMode, image: string): Promise<RuntimeResponse> {
     try {
       await saveCaptureResult({ mode, text: '', processing: true });
+      const path =
+        mode === 'translate' ? '/tools/translate' : mode === 'prompt' ? '/tools/prompt' : '/tools/ocr';
       const result = (await request(
         'POST',
-        mode === 'translate' ? '/tools/translate' : '/tools/ocr',
-        mode === 'translate' ? { image } : { image, mode },
+        path,
+        mode === 'ocr' ? { image, mode } : { image },
         120000,
       )) as { text: string; source_text?: string };
-      const text = result.text || (mode === 'translate' ? '翻译结果为空' : '未识别到文字');
+      const text =
+        result.text ||
+        (mode === 'translate'
+          ? '翻译结果为空'
+          : mode === 'prompt'
+            ? '提示词生成结果为空'
+            : '未识别到文字');
       await saveCaptureResult({ mode, text, sourceText: result.source_text });
       return { ok: true };
     } catch (e) {
@@ -333,8 +341,10 @@ export default defineBackground(() => {
     if (now - (lastShortcutAt[action] ?? 0) < 300) return;
     lastShortcutAt[action] = now;
 
-    if (action === 'capture_ocr' || action === 'capture_translate') {
-      await startCapture(action === 'capture_ocr' ? 'ocr' : 'translate');
+    if (action === 'capture_ocr' || action === 'capture_translate' || action === 'capture_prompt') {
+      await startCapture(
+        action === 'capture_ocr' ? 'ocr' : action === 'capture_translate' ? 'translate' : 'prompt',
+      );
     } else if (action === 'translate_page') {
       const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
       if (tab?.id != null) {

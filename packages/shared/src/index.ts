@@ -97,7 +97,12 @@ export interface ModelSettings {
 }
 
 export interface ShortcutBinding {
-  action: 'capture_ocr' | 'capture_translate' | 'translate_page' | 'control_browser';
+  action:
+    | 'capture_ocr'
+    | 'capture_translate'
+    | 'capture_prompt'
+    | 'translate_page'
+    | 'control_browser';
   binding: string;
 }
 

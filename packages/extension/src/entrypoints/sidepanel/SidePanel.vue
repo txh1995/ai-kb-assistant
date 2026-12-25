@@ -60,13 +60,22 @@ let shortcutBindings: ShortcutBinding[] = [];
 const captureTitle = computed(() => {
   const origin = captureResult.value?.origin ?? activeCaptureOrigin.value;
   if (origin === 'page') return '翻译整页';
-  return captureResult.value?.mode === 'translate' ? '翻译结果' : '识别结果';
+  if (captureResult.value?.mode === 'translate') return '翻译结果';
+  if (captureResult.value?.mode === 'prompt') return '提示词';
+  return '识别结果';
 });
 const captureErrorTitle = computed(() => {
   const origin = captureResult.value?.origin ?? activeCaptureOrigin.value;
   if (origin === 'page') return '翻译整页失败';
   const mode = captureResult.value?.mode ?? captureMode.value;
-  return mode === 'translate' ? '截图翻译失败' : '截图提取文字失败';
+  if (mode === 'translate') return '截图翻译失败';
+  if (mode === 'prompt') return '生成提示词失败';
+  return '截图提取文字失败';
+});
+const captureLoadingText = computed(() => {
+  if (captureMode.value === 'translate') return '正在翻译…';
+  if (captureMode.value === 'prompt') return '正在生成提示词…';
+  return '正在识别文字…';
 });
 
 type BrowserStepStatus = 'pending' | 'running' | 'confirm' | 'done' | 'failed' | 'skipped';
@@ -844,6 +853,7 @@ async function onMenu(action: MenuAction) {
       break;
     case 'ocr':
     case 'translate':
+    case 'prompt':
       await startCapture(action);
       break;
     case 'translate_page':
@@ -1117,7 +1127,7 @@ function onKeydown(event: KeyboardEvent) {
       aria-live="polite"
     >
       <span class="loading-spinner light" aria-hidden="true" />
-      <span>{{ captureMode === 'translate' ? '正在翻译…' : '正在识别文字…' }}</span>
+      <span>{{ captureLoadingText }}</span>
     </div>
 
     <div v-if="pendingFiles.length" class="confirm-overlay" @click.self="cancelPendingFiles">

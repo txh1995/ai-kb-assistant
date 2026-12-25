@@ -28,3 +28,13 @@ class TranslateRequest(BaseModel):
 class TranslateResponse(BaseModel):
     text: str
     source_text: str | None = None
+
+
+class PromptRequest(BaseModel):
+    image: str | None = Field(default=None, description="PNG 图片的 base64 data URL")
+    text: str | None = Field(default=None, description="用于生成提示词的纯文本")
+
+
+class PromptResponse(BaseModel):
+    text: str
+    source_text: str | None = None
