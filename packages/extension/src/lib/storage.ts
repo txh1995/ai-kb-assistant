@@ -306,3 +306,19 @@ export async function savePendingSelection(text: string): Promise<void> {
 export async function clearPendingSelection(): Promise<void> {
   await browser.storage.local.remove(PENDING_SELECTION_KEY);
 }
+
+/** 快捷键触发“插件控制浏览器模式”时写入的请求时间戳，侧边栏据此自动进入该模式。 */
+const BROWSER_MODE_KEY = 'browserModeRequest';
+
+export async function saveBrowserModeRequest(): Promise<void> {
+  await browser.storage.local.set({ [BROWSER_MODE_KEY]: Date.now() });
+}
+
+export async function getBrowserModeRequest(): Promise<number | null> {
+  const stored = await browser.storage.local.get(BROWSER_MODE_KEY);
+  return (stored[BROWSER_MODE_KEY] as number | undefined) ?? null;
+}
+
+export async function clearBrowserModeRequest(): Promise<void> {
+  await browser.storage.local.remove(BROWSER_MODE_KEY);
+}

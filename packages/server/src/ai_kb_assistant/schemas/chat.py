@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ChatRequest(BaseModel):
@@ -30,3 +30,46 @@ class ModelRead(BaseModel):
     reasoning: bool = False
     providerId: str | None = None
     providerName: str | None = None
+
+
+class BrowserElement(BaseModel):
+    index: int
+    tag: str = ""
+    text: str = ""
+    type: str = ""
+    href: str | None = None
+
+
+class BrowserPageSnapshot(BaseModel):
+    url: str = ""
+    title: str = ""
+    text: str = ""
+    elements: list[BrowserElement] = Field(default_factory=list)
+
+
+class BrowserPlanRequest(BaseModel):
+    task: str = Field(min_length=1)
+    page: BrowserPageSnapshot = Field(default_factory=BrowserPageSnapshot)
+    model: str | None = None
+    provider: Literal["local", "official"] | None = None
+
+
+class BrowserStep(BaseModel):
+    action: Literal["click", "input", "scroll", "navigate", "back", "wait", "extract"]
+    target: str | None = None
+    text: str | None = None
+    url: str | None = None
+    reason: str = ""
+    sensitive: bool = False
+
+    @field_validator("target", "text", "url", mode="before")
+    @classmethod
+    def coerce_scalar(cls, value: object) -> object:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return str(value)
+        return value
+
+
+class BrowserPlanRead(BaseModel):
+    summary: str = ""
+    steps: list[BrowserStep] = Field(default_factory=list)

@@ -1,6 +1,6 @@
 import { browser, type Browser } from 'wxt/browser';
 import type { ApiError, StreamEvent } from '@ai-kb-assistant/shared';
-import { saveCaptureResult, savePendingSelection } from '../lib/storage';
+import { saveBrowserModeRequest, saveCaptureResult, savePendingSelection } from '../lib/storage';
 import type { CaptureMode, RuntimeRequest, RuntimeResponse } from '../lib/messaging';
 import {
   HttpError,
@@ -245,7 +245,10 @@ export default defineBackground(() => {
       await startCapture(action === 'capture_ocr' ? 'ocr' : 'translate');
     } else if (action === 'control_browser') {
       const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-      if (tab?.id != null) await browser.sidePanel.open({ tabId: tab.id }).catch(() => undefined);
+      if (tab?.id != null) {
+        await saveBrowserModeRequest();
+        await browser.sidePanel.open({ tabId: tab.id }).catch(() => undefined);
+      }
     }
   }
 

@@ -15,7 +15,7 @@ from .errors import (
     unhandled_exception_handler,
     validation_exception_handler,
 )
-from .routers import billing, chat, sessions, settings, tools
+from .routers import billing, browser, chat, sessions, settings, tools
 
 RELEASES_API = "https://api.github.com/repos/txh1995/ai-kb-assistant/releases/latest"
 RELEASES_URL = "https://github.com/txh1995/ai-kb-assistant/releases"
@@ -65,5 +65,5 @@ def latest_release() -> dict[str, str | None]:
         return {"version": None, "url": RELEASES_URL, "publishedAt": None, "reason": "network"}
 
 
-for module in (chat, sessions, settings, tools, billing):
+for module in (chat, sessions, settings, tools, billing, browser):
     app.include_router(module.router)

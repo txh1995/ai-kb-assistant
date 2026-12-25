@@ -1,0 +1,193 @@
+"""浏览器操控路由：根据任务与页面快照生成可执行的分步动作计划。"""
+
+import json
+import re
+import urllib.error
+import urllib.request
+from typing import Any
+
+from fastapi import APIRouter, Depends, status
+from sqlmodel import Session as DBSession
+
+from ...config import Settings, get_settings
+from ...core.settings import load_settings
+from ...db.session import get_session
+from ...schemas import BrowserPlanRead, BrowserPlanRequest, BrowserStep
+from ..deps import verify_api_token
+from ..errors import api_error
+
+router = APIRouter(prefix="/browser", tags=["browser"], dependencies=[Depends(verify_api_token)])
+
+PLAN_TIMEOUT = 60
+MAX_PROMPT_TEXT = 2500
+MAX_PROMPT_ELEMENTS = 60
+MAX_STEPS = 10
+
+_SENSITIVE_KEYWORDS = (
+    "支付",
+    "付款",
+    "转账",
+    "购买",
+    "下单",
+    "提交",
+    "删除",
+    "清空",
+    "发送",
+    "确认",
+    "登录",
+    "注册",
+    "注销",
+    "保存",
+    "修改密码",
+    "取消订单",
+    "同意",
+    "授权",
+)
+
+
+def _complete(url: str, headers: dict[str, str], payload: dict[str, Any]) -> str:
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", **headers},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=PLAN_TIMEOUT) as response:
+        body = json.loads(response.read().decode("utf-8"))
+    if "content" in body and isinstance(body.get("content"), list):
+        return "".join(
+            str(block.get("text", ""))
+            for block in body["content"]
+            if isinstance(block, dict) and block.get("type") == "text"
+        ).strip()
+    choices = body.get("choices")
+    if isinstance(choices, list) and choices:
+        message = choices[0].get("message", {})
+        return str(message.get("content", "")).strip()
+    message = body.get("message", {})
+    return str(message.get("content", "")).strip()
+
+
+def _extract_json(content: str) -> dict[str, Any]:
+    text = content.strip()
+    fence = re.search(r"```(?:json)?\s*(.*?)```", text, flags=re.DOTALL)
+    if fence:
+        text = fence.group(1).strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("模型未返回 JSON")
+    data = json.loads(text[start : end + 1])
+    if not isinstance(data, dict):
+        raise ValueError("模型返回结构不正确")
+    return data
+
+
+def _mark_sensitive(step: BrowserStep, element_text: str) -> None:
+    if step.sensitive:
+        return
+    combined = " ".join(filter(None, [step.reason, step.text, step.url, element_text]))
+    if any(keyword in combined for keyword in _SENSITIVE_KEYWORDS):
+        step.sensitive = True
+
+
+def _build_prompt(payload: BrowserPlanRequest) -> tuple[str, str]:
+    page = payload.page
+    elements = page.elements[:MAX_PROMPT_ELEMENTS]
+    lines = [
+        f"[{item.index}] <{item.tag}> {item.text or item.type or ''}"
+        + (f" href={item.href}" if item.href else "")
+        for item in elements
+    ]
+    system = (
+        "你是浏览器操作规划助手。根据用户任务和当前页面快照，把任务拆解成按顺序执行的浏览器动作。\n"
+        "只输出一个 JSON 对象，不要输出 markdown 或解释文字，格式：\n"
+        '{"summary":"一句话说明计划","steps":[{"action":"click|input|scroll|navigate|back|wait|extract",'
+        '"target":"快照元素编号或CSS选择器","text":"输入内容/滚动方向/等待毫秒/提取说明",'
+        '"url":"完整地址","reason":"这一步做什么","sensitive":false}]}\n'
+        "规则：\n"
+        "1. 优先使用页面快照中的元素编号作为 target，click 和 input 必须给出 target。\n"
+        "2. 只能使用列出的动作；不要编造页面上不存在的元素。\n"
+        "3. 涉及支付、付款、提交、删除、发送、确认、登录注册、授权等敏感操作，sensitive 必须为 true。\n"
+        "4. 步骤不超过 8 步，尽量精简；无法完成时 steps 返回空数组，并在 summary 里说明原因。\n"
+        "5. 用户要求总结或读取页面信息时，使用 extract 动作。"
+    )
+    user = (
+        f"用户任务：{payload.task}\n\n"
+        f"当前页面：{page.title}\nURL：{page.url}\n"
+        f"页面文本摘要：{page.text[:MAX_PROMPT_TEXT]}\n\n"
+        "可交互元素：\n" + ("\n".join(lines) or "（无）")
+    )
+    return system, user
+
+
+@router.post("/plan", response_model=BrowserPlanRead)
+def plan_browser_task(
+    payload: BrowserPlanRequest,
+    db: DBSession = Depends(get_session),
+    config: Settings = Depends(get_settings),
+) -> BrowserPlanRead:
+    """根据自然语言任务和页面快照生成浏览器操作步骤，敏感步骤打上确认标记。"""
+    settings = load_settings(db, config.api_token)
+    providers = settings.general.providers
+    chosen = next((p for p in providers if p.model == payload.model), None) if payload.model else None
+    if chosen is None:
+        chosen = next((p for p in providers if p.type == payload.provider), None) or providers[0]
+    model = payload.model or chosen.model or settings.model.model
+    base_url = chosen.baseUrl.rstrip("/")
+    api_key = chosen.apiKey or (config.deepseek_api_key if chosen.type == "official" else "ollama")
+    if not base_url or (chosen.type == "official" and not api_key):
+        raise api_error(
+            status.HTTP_502_BAD_GATEWAY,
+            "BROWSER_PLAN_UNAVAILABLE",
+            "未配置可用的模型接入，请先在设置页完成模型配置",
+        )
+    system, user = _build_prompt(payload)
+    anthropic = "api.anthropic.com" in base_url
+    url = f"{base_url}/messages" if anthropic else f"{base_url}/chat/completions"
+    headers = (
+        {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
+        if anthropic
+        else {"Authorization": f"Bearer {api_key}"}
+    )
+    upstream: dict[str, Any] = (
+        {
+            "model": model,
+            "max_tokens": 4096,
+            "system": system,
+            "messages": [{"role": "user", "content": user}],
+        }
+        if anthropic
+        else {
+            "model": model,
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        }
+    )
+    try:
+        content = _complete(url, headers, upstream)
+        data = _extract_json(content)
+        plan = BrowserPlanRead.model_validate(data)
+    except urllib.error.URLError as exc:
+        raise api_error(
+            status.HTTP_502_BAD_GATEWAY,
+            "BROWSER_PLAN_UNAVAILABLE",
+            f"模型调用失败，请检查模型服务是否可用：{exc.reason}",
+        ) from exc
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise api_error(
+            status.HTTP_502_BAD_GATEWAY,
+            "BROWSER_PLAN_UNAVAILABLE",
+            "模型返回的操作步骤无法解析，请重试或调整任务描述",
+        ) from exc
+
+    elements_by_index = {str(item.index): item.text for item in payload.page.elements}
+    plan.steps = plan.steps[:MAX_STEPS]
+    for step in plan.steps:
+        _mark_sensitive(step, elements_by_index.get(step.target or "", ""))
+    if not plan.summary and not plan.steps:
+        plan.summary = "模型未能规划出可执行的浏览器操作，请补充更具体的任务描述"
+    return plan

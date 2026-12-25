@@ -15,6 +15,7 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, Session, create_engine, select
 
 from ai_kb_assistant.api.app import RELEASES_API, app, health, latest_release
+from ai_kb_assistant.api.routers import browser as browser_router
 from ai_kb_assistant.api.routers import chat as chat_router
 from ai_kb_assistant.api.routers.chat import list_models, provider_models
 from ai_kb_assistant.api.errors import (
@@ -42,6 +43,9 @@ from ai_kb_assistant.core.settings import (
 )
 from ai_kb_assistant.db import models  # noqa: F401  注册表结构
 from ai_kb_assistant.schemas import (
+    BrowserElement,
+    BrowserPageSnapshot,
+    BrowserPlanRequest,
     ChatRequest,
     ModelRead,
     OcrRequest,
@@ -757,6 +761,84 @@ class ErrorResponseFormatTestCase(unittest.TestCase):
         self.assertEqual(body["code"], "VALIDATION_ERROR")
         self.assertIn("请求参数校验未通过", body["message"])
         self.assertNotIn("Field required", body["message"])
+
+
+
+class BrowserPlanTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.engine = create_engine("sqlite://")
+        SQLModel.metadata.create_all(self.engine)
+        self.session = Session(self.engine)
+        save_settings(
+            self.session,
+            SettingsWrite(
+                general={
+                    "providers": [
+                        {
+                            "id": "official-default",
+                            "type": "official",
+                            "name": "DeepSeek",
+                            "baseUrl": "https://api.deepseek.com",
+                            "model": "deepseek-chat",
+                            "apiKey": "sk-test",
+                        }
+                    ]
+                },
+                model={
+                    "model": "deepseek-chat",
+                    "reasoningLevel": "",
+                    "configs": [
+                        {"id": "m1", "model": "deepseek-chat", "reasoningLevel": ""}
+                    ],
+                },
+                shortcuts=[],
+            ),
+            PASSPHRASE,
+        )
+
+    def tearDown(self) -> None:
+        self.session.close()
+        self.engine.dispose()
+
+    def _request(self) -> BrowserPlanRequest:
+        return BrowserPlanRequest(
+            task="帮我点击提交订单",
+            page=BrowserPageSnapshot(
+                url="https://example.com",
+                title="示例页面",
+                text="订单确认",
+                elements=[BrowserElement(index=0, tag="button", text="提交订单")],
+            ),
+        )
+
+    def test_plan_marks_sensitive_and_normalizes_target(self) -> None:
+        content = json.dumps(
+            {
+                "summary": "点击提交按钮",
+                "steps": [{"action": "click", "target": 0, "reason": "点击提交按钮"}],
+            },
+            ensure_ascii=False,
+        )
+        with patch.object(browser_router, "_complete", return_value=content):
+            plan = browser_router.plan_browser_task(
+                self._request(),
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertEqual(plan.summary, "点击提交按钮")
+        self.assertEqual(plan.steps[0].target, "0")
+        self.assertTrue(plan.steps[0].sensitive)
+
+    def test_plan_rejects_unparseable_model_output(self) -> None:
+        with patch.object(browser_router, "_complete", return_value="not json"):
+            with self.assertRaises(HTTPException) as ctx:
+                browser_router.plan_browser_task(
+                    self._request(),
+                    db=self.session,
+                    config=ServerSettings(api_token=PASSPHRASE),
+                )
+        self.assertEqual(ctx.exception.status_code, 502)
+        self.assertIn("BROWSER_PLAN_UNAVAILABLE", str(ctx.exception.detail))
 
 
 if __name__ == "__main__":

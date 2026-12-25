@@ -3,6 +3,7 @@ import { ref, nextTick, watch, onMounted, onUnmounted } from 'vue';
 import { browser } from 'wxt/browser';
 import AppIcon from '../../components/AppIcon.vue';
 import ModelIcon from '../../components/ModelIcon.vue';
+import AppErrorAlert from '../../components/AppErrorAlert.vue';
 import {
   CLOUD_PROVIDER_PRESETS,
   LOCAL_PROVIDER_PRESETS,
@@ -336,6 +337,10 @@ async function pickProviderPreset(provider: ProviderConfig, preset: ProviderPres
   } catch (e) {
     saveError.value = (e as Error).message;
   }
+}
+
+function readableSaveError(message: string): string {
+  return message.replace(/^保存失败：/, '');
 }
 
 function isPresetActive(name: string, presetName: string): boolean {
@@ -732,6 +737,13 @@ const shortcutLabels: Record<string, string> = {
       </nav>
 
       <main class="panel">
+        <AppErrorAlert
+          v-if="saveError"
+          class="panel-error-alert"
+          title="保存失败"
+          :message="readableSaveError(saveError)"
+          @close="saveError = ''"
+        />
         <!-- 通用设置 -->
         <template v-if="active === 'general'">
           <section class="card settings-card">
@@ -1238,7 +1250,13 @@ const shortcutLabels: Record<string, string> = {
               </div>
             </div>
 
-            <p v-if="shortcutError" class="shortcut-error">{{ shortcutError }}</p>
+            <AppErrorAlert
+              v-if="shortcutError"
+              class="shortcut-error-alert"
+              title="快捷键设置失败"
+              :message="shortcutError"
+              @close="shortcutError = ''"
+            />
             <p class="hint shortcut-hint">
               {{
                 capturing
@@ -1333,7 +1351,6 @@ const shortcutLabels: Record<string, string> = {
         </template>
 
         <footer v-if="active === 'general' || active === 'model'" class="panel-footer">
-          <span v-if="saveError" class="save-error">{{ saveError }}</span>
           <button class="ghost-btn" @click="reset">恢复默认</button>
           <button class="primary-btn" @click="save">{{ saved ? '已保存' : '保存设置' }}</button>
         </footer>
@@ -2249,10 +2266,8 @@ label select:focus {
   padding: 2px 8px;
   font-size: 10px;
 }
-.shortcut-error {
+.shortcut-error-alert {
   margin: 8px 0 0;
-  color: var(--color-danger);
-  font-size: 11px;
 }
 .shortcut-list {
   border: 1px solid var(--color-border);
@@ -2503,10 +2518,8 @@ label select:focus {
   font-size: var(--fs-small);
   border-radius: 14px;
 }
-.save-error {
-  margin-right: auto;
-  color: var(--color-danger);
-  font-size: var(--fs-small);
+.panel-error-alert {
+  margin: 0 0 var(--sp-lg);
 }
 .loading {
   display: flex;

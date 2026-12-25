@@ -1,7 +1,17 @@
 """Pydantic 请求/响应模型。"""
 
 from .billing import BillingSummary
-from .chat import ChatAck, ChatRequest, ModelRead, StopRequest
+from .chat import (
+    BrowserElement,
+    BrowserPageSnapshot,
+    BrowserPlanRead,
+    BrowserPlanRequest,
+    BrowserStep,
+    ChatAck,
+    ChatRequest,
+    ModelRead,
+    StopRequest,
+)
 from .errors import ErrorResponse
 from .session import MessageRead, SessionCreate, SessionDetail, SessionRead, SessionUpdate
 from .settings import (
@@ -21,6 +31,11 @@ from .tools import OcrRequest, OcrResponse, TranslateRequest, TranslateResponse
 
 __all__ = [
     "ApiTokenRead",
+    "BrowserElement",
+    "BrowserPageSnapshot",
+    "BrowserPlanRead",
+    "BrowserPlanRequest",
+    "BrowserStep",
     "ApiTokenWrite",
     "BillingSummary",
     "ChatAck",

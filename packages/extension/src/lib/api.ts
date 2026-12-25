@@ -6,6 +6,7 @@ import type {
   Settings,
 } from '@ai-kb-assistant/shared';
 import { callBackground } from './messaging';
+import type { BrowserPageSnapshot, BrowserPlan } from './browser-agent';
 
 /**
  * API 客户端：页面不直接 fetch 本地后端，统一走 background 转发。
@@ -154,6 +155,19 @@ export const api = {
 
   billing: () =>
     callBackground<BillingSummary>({ kind: 'api', method: 'GET', path: '/billing/summary' }),
+
+  browserPlan: (payload: {
+    task: string;
+    page: BrowserPageSnapshot;
+    model?: string;
+    provider?: 'local' | 'official';
+  }) =>
+    callBackground<BrowserPlan>({
+      kind: 'api',
+      method: 'POST',
+      path: '/browser/plan',
+      body: payload,
+    }),
 
   ocr: (image: string, region?: unknown) =>
     callBackground<{ text: string; confidence?: number }>({

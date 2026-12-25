@@ -21,10 +21,737 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/updates/latest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Latest Release
+         * @description 由本地后端代理查询 GitHub Releases 最新版本，扩展不直连公网。
+         */
+        get: operations["latest_release_updates_latest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat/providers/{provider_id}/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Provider Models
+         * @description 直接查询指定提供商当前发布的模型选项，不混入默认模型或自定义模型。
+         */
+        get: operations["provider_models_chat_providers__provider_id__models_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Models
+         * @description 返回已配置 API 接入的可用模型，可按 providerId 只查询单个提供商。
+         */
+        get: operations["list_models_chat_models_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat/completions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Chat Completions
+         * @description 流式对话：保存用户与助手消息，按 SSE 协议输出 delta / reasoning / error / done。
+         */
+        post: operations["chat_completions_chat_completions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop Chat */
+        post: operations["stop_chat_chat_stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Sessions */
+        get: operations["list_sessions_sessions_get"];
+        put?: never;
+        /** Create Session */
+        post: operations["create_session_sessions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Session Detail */
+        get: operations["get_session_detail_sessions__session_id__get"];
+        put?: never;
+        post?: never;
+        /** Delete Session */
+        delete: operations["delete_session_sessions__session_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Session */
+        patch: operations["update_session_sessions__session_id__patch"];
+        trace?: never;
+    };
+    "/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Settings */
+        get: operations["read_settings_settings_get"];
+        /** Write Settings */
+        put: operations["write_settings_settings_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reset Settings Route */
+        post: operations["reset_settings_route_settings_reset_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/api-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Api Token
+         * @description 在设置页直接修改本地接入令牌，同步写入 .env 并重加密已保存的提供商密钥。
+         */
+        put: operations["update_api_token_settings_api_token_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Providers */
+        get: operations["read_providers_settings_providers_get"];
+        put?: never;
+        /** Create Provider */
+        post: operations["create_provider_settings_providers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tools/ocr": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ocr */
+        post: operations["ocr_tools_ocr_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tools/translate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Translate */
+        post: operations["translate_tools_translate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/billing/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Billing Summary */
+        get: operations["billing_summary_billing_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/browser/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plan Browser Task
+         * @description 根据自然语言任务和页面快照生成浏览器操作步骤，敏感步骤打上确认标记。
+         */
+        post: operations["plan_browser_task_browser_plan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
-    schemas: never;
+    schemas: {
+        /** ApiTokenRead */
+        ApiTokenRead: {
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+        };
+        /**
+         * ApiTokenWrite
+         * @description 页面直接设置本地接入令牌；仅允许可见 ASCII，避免请求头与 .env 注入问题。
+         */
+        ApiTokenWrite: {
+            /** Apitoken */
+            apiToken: string;
+        };
+        /** BillingSummary */
+        BillingSummary: {
+            /**
+             * Balance
+             * @default 0
+             */
+            balance: number;
+            /**
+             * Monthtokens
+             * @default 0
+             */
+            monthTokens: number;
+            /**
+             * Todaytokens
+             * @default 0
+             */
+            todayTokens: number;
+            /**
+             * Todayamount
+             * @default 0
+             */
+            todayAmount: number;
+            /**
+             * Monthamount
+             * @default 0
+             */
+            monthAmount: number;
+            /**
+             * Available
+             * @default false
+             */
+            available: boolean;
+        };
+        /** BrowserElement */
+        BrowserElement: {
+            /** Index */
+            index: number;
+            /**
+             * Tag
+             * @default
+             */
+            tag: string;
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+            /**
+             * Type
+             * @default
+             */
+            type: string;
+            /** Href */
+            href?: string | null;
+        };
+        /** BrowserPageSnapshot */
+        BrowserPageSnapshot: {
+            /**
+             * Url
+             * @default
+             */
+            url: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+            /** Elements */
+            elements?: components["schemas"]["BrowserElement"][];
+        };
+        /** BrowserPlanRead */
+        BrowserPlanRead: {
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /** Steps */
+            steps?: components["schemas"]["BrowserStep"][];
+        };
+        /** BrowserPlanRequest */
+        BrowserPlanRequest: {
+            /** Task */
+            task: string;
+            page?: components["schemas"]["BrowserPageSnapshot"];
+            /** Model */
+            model?: string | null;
+            /** Provider */
+            provider?: ("local" | "official") | null;
+        };
+        /** BrowserStep */
+        BrowserStep: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "click" | "input" | "scroll" | "navigate" | "back" | "wait" | "extract";
+            /** Target */
+            target?: string | null;
+            /** Text */
+            text?: string | null;
+            /** Url */
+            url?: string | null;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /**
+             * Sensitive
+             * @default false
+             */
+            sensitive: boolean;
+        };
+        /** ChatRequest */
+        ChatRequest: {
+            /** Session Id */
+            session_id?: string | null;
+            /** Content */
+            content: string;
+            /** Context */
+            context?: string | null;
+            /**
+             * Deep Thinking
+             * @default false
+             */
+            deep_thinking: boolean;
+            /**
+             * Web Search
+             * @default false
+             */
+            web_search: boolean;
+            /** Model */
+            model?: string | null;
+            /** Provider */
+            provider?: ("local" | "official") | null;
+        };
+        /** GeneralSettingsRead */
+        GeneralSettingsRead: {
+            /** Providers */
+            providers: components["schemas"]["ProviderRead"][];
+            /**
+             * Wordselectionassistant
+             * @default true
+             */
+            wordSelectionAssistant: boolean;
+        };
+        /** GeneralSettingsWrite */
+        GeneralSettingsWrite: {
+            /** Providers */
+            providers: components["schemas"]["ProviderWrite"][];
+            /**
+             * Wordselectionassistant
+             * @default true
+             */
+            wordSelectionAssistant: boolean;
+        };
+        /** HTTPValidationError */
+        HTTPValidationError: {
+            /** Detail */
+            detail?: components["schemas"]["ValidationError"][];
+        };
+        /** MessageRead */
+        MessageRead: {
+            /** Id */
+            id: string;
+            /** Sessionid */
+            sessionId: string;
+            /** Role */
+            role: string;
+            /** Content */
+            content: string;
+            /** Reasoning */
+            reasoning?: string | null;
+            /** Status */
+            status: string;
+            /** Createdat */
+            createdAt: string;
+        };
+        /** ModelConfigRead */
+        ModelConfigRead: {
+            /** Id */
+            id: string;
+            /** Model */
+            model: string;
+            /** Reasoninglevel */
+            reasoningLevel: string;
+            /** Providerid */
+            providerId?: string | null;
+            /** Contextsize */
+            contextSize?: number | null;
+            /** Contextmax */
+            contextMax?: number | null;
+        };
+        /** ModelRead */
+        ModelRead: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Reasoning
+             * @default false
+             */
+            reasoning: boolean;
+            /** Providerid */
+            providerId?: string | null;
+            /** Providername */
+            providerName?: string | null;
+        };
+        /** ModelSettingsRead */
+        ModelSettingsRead: {
+            /** Model */
+            model: string;
+            /** Reasoninglevel */
+            reasoningLevel: string;
+            /** Configs */
+            configs: components["schemas"]["ModelConfigRead"][];
+            /** Custommodels */
+            customModels?: {
+                [key: string]: string[];
+            };
+        };
+        /** ModelSettingsWrite */
+        ModelSettingsWrite: {
+            /** Model */
+            model: string;
+            /** Reasoninglevel */
+            reasoningLevel: string;
+            /** Configs */
+            configs: components["schemas"]["ModelConfigRead"][];
+            /** Custommodels */
+            customModels?: {
+                [key: string]: string[];
+            };
+        };
+        /**
+         * OcrMode
+         * @enum {string}
+         */
+        OcrMode: "ocr" | "translate";
+        /** OcrRequest */
+        OcrRequest: {
+            /**
+             * Image
+             * @description PNG 图片的 base64 data URL
+             */
+            image: string;
+            /** @default ocr */
+            mode: components["schemas"]["OcrMode"];
+        };
+        /** OcrResponse */
+        OcrResponse: {
+            /** Text */
+            text: string;
+        };
+        /** ProviderCreate */
+        ProviderCreate: {
+            /** Id */
+            id?: string | null;
+            /** @default official */
+            type: components["schemas"]["ProviderType"];
+            /** Name */
+            name: string;
+            /** Baseurl */
+            baseUrl: string;
+            /** Model */
+            model: string;
+            /** Apikey */
+            apiKey?: string | null;
+        };
+        /** ProviderRead */
+        ProviderRead: {
+            /** Id */
+            id: string;
+            type: components["schemas"]["ProviderType"];
+            /** Name */
+            name: string;
+            /** Baseurl */
+            baseUrl: string;
+            /** Model */
+            model: string;
+            /** Apikey */
+            apiKey?: string | null;
+            /** Apikeymasked */
+            apiKeyMasked?: string | null;
+        };
+        /**
+         * ProviderType
+         * @enum {string}
+         */
+        ProviderType: "local" | "official";
+        /** ProviderWrite */
+        ProviderWrite: {
+            /** Id */
+            id: string;
+            type: components["schemas"]["ProviderType"];
+            /** Name */
+            name: string;
+            /** Baseurl */
+            baseUrl: string;
+            /** Model */
+            model: string;
+            /** Apikey */
+            apiKey?: string | null;
+        };
+        /** ResetRequest */
+        ResetRequest: {
+            /** Scope */
+            scope?: ("general" | "model" | "shortcuts" | "theme") | null;
+        };
+        /** SessionCreate */
+        SessionCreate: {
+            /** Title */
+            title?: string | null;
+            /** Model */
+            model?: string | null;
+        };
+        /** SessionDetail */
+        SessionDetail: {
+            session: components["schemas"]["SessionRead"];
+            /** Messages */
+            messages: components["schemas"]["MessageRead"][];
+        };
+        /** SessionRead */
+        SessionRead: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /** Model */
+            model: string;
+            provider?: components["schemas"]["ProviderType"] | null;
+            /** Summary */
+            summary?: string | null;
+            /** Createdat */
+            createdAt: string;
+            /** Updatedat */
+            updatedAt: string;
+        };
+        /** SessionUpdate */
+        SessionUpdate: {
+            /** Title */
+            title?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Summary */
+            summary?: string | null;
+        };
+        /** SettingsRead */
+        SettingsRead: {
+            general: components["schemas"]["GeneralSettingsRead"];
+            model: components["schemas"]["ModelSettingsRead"];
+            /** Shortcuts */
+            shortcuts: components["schemas"]["ShortcutBindingRead"][];
+            /** @default light */
+            theme: components["schemas"]["Theme"];
+        };
+        /** SettingsWrite */
+        SettingsWrite: {
+            general: components["schemas"]["GeneralSettingsWrite"];
+            model: components["schemas"]["ModelSettingsWrite"];
+            /** Shortcuts */
+            shortcuts: components["schemas"]["ShortcutBindingRead"][];
+            /** @default light */
+            theme: components["schemas"]["Theme"];
+        };
+        /**
+         * ShortcutAction
+         * @enum {string}
+         */
+        ShortcutAction: "capture_ocr" | "capture_translate" | "control_browser";
+        /** ShortcutBindingRead */
+        ShortcutBindingRead: {
+            action: components["schemas"]["ShortcutAction"];
+            /** Binding */
+            binding: string;
+        };
+        /** StopRequest */
+        StopRequest: {
+            /** Session Id */
+            session_id: string;
+        };
+        /**
+         * Theme
+         * @enum {string}
+         */
+        Theme: "light" | "dark";
+        /** TranslateRequest */
+        TranslateRequest: {
+            /**
+             * Image
+             * @description PNG 图片的 base64 data URL
+             */
+            image?: string | null;
+            /**
+             * Text
+             * @description 待翻译的纯文本
+             */
+            text?: string | null;
+            /**
+             * Target Lang
+             * @description 目标语言
+             * @default 简体中文
+             */
+            target_lang: string;
+        };
+        /** TranslateResponse */
+        TranslateResponse: {
+            /** Text */
+            text: string;
+            /** Source Text */
+            source_text?: string | null;
+        };
+        /** ValidationError */
+        ValidationError: {
+            /** Location */
+            loc: (string | number)[];
+            /** Message */
+            msg: string;
+            /** Error Type */
+            type: string;
+            /** Input */
+            input?: unknown;
+            /** Context */
+            ctx?: Record<string, never>;
+        };
+    };
     responses: never;
     parameters: never;
     requestBodies: never;
@@ -51,6 +778,685 @@ export interface operations {
                     "application/json": {
                         [key: string]: string;
                     };
+                };
+            };
+        };
+    };
+    latest_release_updates_latest_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string | null;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    provider_models_chat_providers__provider_id__models_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelRead"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_models_chat_models_get: {
+        parameters: {
+            query?: {
+                providerId?: string | null;
+            };
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelRead"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    chat_completions_chat_completions_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_chat_chat_stop_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_sessions_sessions_get: {
+        parameters: {
+            query?: {
+                keyword?: string | null;
+                group?: string | null;
+            };
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionRead"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_session_sessions_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SessionCreate"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_detail_sessions__session_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_session_sessions__session_id__delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_session_sessions__session_id__patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_settings_settings_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    write_settings_settings_put: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_settings_route_settings_reset_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ResetRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_api_token_settings_api_token_put: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApiTokenWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiTokenRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_providers_settings_providers_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderRead"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_provider_settings_providers_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderRead"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ocr_tools_ocr_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OcrRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OcrResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    translate_tools_translate_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TranslateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranslateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    billing_summary_billing_summary_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    plan_browser_task_browser_plan_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrowserPlanRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserPlanRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

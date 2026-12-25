@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import AppIcon from './AppIcon.vue';
+import AppErrorAlert from './AppErrorAlert.vue';
 import { api } from '../lib/api';
 import type { Session } from '@ai-kb-assistant/shared';
 
@@ -116,7 +117,13 @@ async function removeSession(session: Session) {
       <input v-model="keyword" placeholder="搜索历史会话" />
     </div>
 
-    <div v-if="error" class="history-error">{{ error }}</div>
+    <AppErrorAlert
+      v-if="error"
+      class="history-error-alert"
+      title="操作失败"
+      :message="error"
+      @close="error = ''"
+    />
     <div v-if="loading" class="empty loading-inline" role="status" aria-live="polite">
       <span class="loading-spinner small" aria-hidden="true" />
       <span>加载中…</span>
@@ -201,10 +208,8 @@ async function removeSession(session: Session) {
 .search-box input::placeholder {
   color: var(--color-muted);
 }
-.history-error {
-  margin-top: 8px;
-  color: var(--color-danger);
-  font-size: 11px;
+.history-error-alert {
+  margin: 8px 0 0;
 }
 .group {
   margin-top: 16px;

@@ -1,18 +1,26 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted, nextTick, reactive } from 'vue';
 import AppHeader from '../../components/AppHeader.vue';
 import LeftMenu, { type MenuAction } from '../../components/LeftMenu.vue';
 import MessageBubble from '../../components/MessageBubble.vue';
 import ModeToggle from '../../components/ModeToggle.vue';
 import HistoryList from '../../components/HistoryList.vue';
 import AppIcon from '../../components/AppIcon.vue';
+import AppErrorAlert from '../../components/AppErrorAlert.vue';
 import OptionsPage from '../options/OptionsPage.vue';
 import { api } from '../../lib/api';
 import { startShortcutListener, type ShortcutBinding } from '../../lib/shortcut-listener';
 import { callBackground, streamChat, type CaptureMode } from '../../lib/messaging';
 import {
+  executeBrowserStep,
+  snapshotActiveTab,
+  type BrowserStep,
+} from '../../lib/browser-agent';
+import {
+  clearBrowserModeRequest,
   clearCaptureResult,
   clearPendingSelection,
+  getBrowserModeRequest,
   getCaptureResult,
   getPendingSelection,
   getSettings,
@@ -35,17 +43,71 @@ const captureStarting = ref(false);
 const captureProcessing = ref(false);
 const captureResult = ref<CaptureResult | null>(null);
 const captureError = ref('');
+const browserError = ref('');
 let captureErrorTimer: ReturnType<typeof setTimeout> | null = null;
 let captureProcessingTimer: ReturnType<typeof setTimeout> | null = null;
 const chatArea = ref<HTMLElement | null>(null);
 const inputEl = ref<HTMLTextAreaElement | null>(null);
 let lastSelectionAt = 0;
+let lastBrowserModeRequestAt = 0;
 let disconnect: (() => void) | null = null;
 let shortcutBindings: ShortcutBinding[] = [];
 
 const captureTitle = computed(() =>
   captureResult.value?.mode === 'translate' ? '翻译结果' : '识别结果',
 );
+
+type BrowserStepStatus = 'pending' | 'running' | 'confirm' | 'done' | 'failed' | 'skipped';
+type BrowserTaskStatus = 'planning' | 'running' | 'confirm' | 'done' | 'error' | 'cancelled';
+interface BrowserTaskStep extends BrowserStep {
+  status: BrowserStepStatus;
+  message: string;
+}
+interface BrowserTask {
+  summary: string;
+  steps: BrowserTaskStep[];
+  status: BrowserTaskStatus;
+  message: string;
+}
+const browserTask = ref<BrowserTask | null>(null);
+const browserMode = computed(() => activeMenu.value === 'browser' && view.value === 'chat');
+const browserTaskRunning = computed(() => {
+  const status = browserTask.value?.status;
+  return status === 'planning' || status === 'running' || status === 'confirm';
+});
+const browserTaskStatusText = computed(() => {
+  const map: Record<BrowserTaskStatus, string> = {
+    planning: '规划中',
+    running: '执行中',
+    confirm: '等待确认',
+    done: '已完成',
+    error: '已中断',
+    cancelled: '已取消',
+  };
+  return browserTask.value ? map[browserTask.value.status] : '';
+});
+let browserTaskToken = 0;
+let browserConfirmResolve: ((approved: boolean) => void) | null = null;
+const SENSITIVE_WORDS = [
+  '支付',
+  '付款',
+  '转账',
+  '购买',
+  '下单',
+  '提交',
+  '删除',
+  '清空',
+  '发送',
+  '确认',
+  '登录',
+  '注册',
+  '注销',
+  '保存',
+  '修改密码',
+  '取消订单',
+  '同意',
+  '授权',
+];
 interface PendingFile {
   id: string;
   file: File;
@@ -76,6 +138,7 @@ function openSettings() {
   messages.value.forEach((m) => {
     if (m.status === 'streaming') m.status = 'stopped';
   });
+  if (activeMenu.value === 'browser' || browserTask.value) closeBrowserTask();
   setCaptureProcessing(false);
   captureStarting.value = false;
   captureMode.value = null;
@@ -165,6 +228,14 @@ async function consumePendingSelection(pending: PendingSelection | null | undefi
   await clearPendingSelection();
   await nextTick();
   inputEl.value?.focus();
+}
+
+function consumeBrowserModeRequest(timestamp: number | null | undefined) {
+  if (!timestamp || timestamp <= lastBrowserModeRequestAt) return;
+  lastBrowserModeRequestAt = timestamp;
+  view.value = 'chat';
+  activeMenu.value = 'browser';
+  void clearBrowserModeRequest();
 }
 
 function applyCaptureResult(result: CaptureResult) {
@@ -286,6 +357,9 @@ onMounted(async () => {
         changes.pendingSelection.newValue as PendingSelection | undefined,
       );
     }
+    if (changes.browserModeRequest) {
+      consumeBrowserModeRequest(changes.browserModeRequest.newValue as number | undefined);
+    }
     const updated = changes.settings?.newValue as { shortcuts?: ShortcutBinding[] } | undefined;
     if (updated?.shortcuts) shortcutBindings = updated.shortcuts;
   });
@@ -298,6 +372,7 @@ onMounted(async () => {
     applyCaptureResult(stored);
   }
   await consumePendingSelection(await getPendingSelection());
+  consumeBrowserModeRequest(await getBrowserModeRequest());
 });
 
 onUnmounted(() => {
@@ -417,6 +492,184 @@ async function ensureSession(firstMessage?: string): Promise<string> {
   return session.id;
 }
 
+function isSensitiveStep(step: BrowserStep): boolean {
+  if (step.sensitive) return true;
+  const text = `${step.reason ?? ''} ${step.text ?? ''} ${step.url ?? ''}`;
+  return SENSITIVE_WORDS.some((word) => text.includes(word));
+}
+
+function browserStepLabel(step: BrowserStep): string {
+  if (step.reason) return step.reason;
+  switch (step.action) {
+    case 'click':
+      return '点击页面元素';
+    case 'input':
+      return step.text ? `输入内容：${step.text}` : '在输入框中输入内容';
+    case 'scroll':
+      return `滚动页面（${step.text ?? 'down'}）`;
+    case 'navigate':
+      return `打开页面：${step.url ?? step.text ?? ''}`;
+    case 'back':
+      return '返回上一页';
+    case 'wait':
+      return `等待 ${step.text ?? '1000'} 毫秒`;
+    case 'extract':
+      return '提取页面内容';
+    default:
+      return String(step.action);
+  }
+}
+
+function confirmBrowserStep(approved: boolean) {
+  const resolve = browserConfirmResolve;
+  browserConfirmResolve = null;
+  resolve?.(approved);
+}
+
+function failBrowserTask(message: string) {
+  browserTask.value = null;
+  browserError.value = message;
+}
+
+function closeBrowserTask() {
+  stopBrowserTask();
+  browserTask.value = null;
+  browserError.value = '';
+}
+
+function stopBrowserTask() {
+  browserTaskToken += 1;
+  const resolve = browserConfirmResolve;
+  browserConfirmResolve = null;
+  resolve?.(false);
+  const task = browserTask.value;
+  if (!task || !['planning', 'running', 'confirm'].includes(task.status)) return;
+  for (const step of task.steps) {
+    if (step.status === 'pending' || step.status === 'confirm' || step.status === 'running') {
+      step.status = 'skipped';
+      if (!step.message) step.message = '已停止';
+    }
+  }
+  task.status = 'cancelled';
+  task.message = '已停止执行浏览器任务';
+}
+
+async function runBrowserTask() {
+  const content = input.value.trim();
+  if (!content || browserTaskRunning.value) return;
+  const token = ++browserTaskToken;
+  error.value = '';
+  browserError.value = '';
+  input.value = '';
+  const task = reactive<BrowserTask>({
+    summary: '',
+    steps: [],
+    status: 'planning',
+    message: '正在读取当前页面并规划操作步骤…',
+  });
+  browserTask.value = task;
+  await scrollToBottom();
+
+  try {
+    const { tabId, snapshot } = await snapshotActiveTab();
+    if (token !== browserTaskToken) return;
+    const settings = await getSettings();
+    const plan = await api.browserPlan({
+      task: content,
+      page: snapshot,
+      model: settings.model.model,
+      provider: settings.general.providers[0]?.type,
+    });
+    if (token !== browserTaskToken) return;
+    task.summary = plan.summary;
+    task.steps = (plan.steps ?? []).map((step) => ({
+      ...step,
+      status: 'pending' as const,
+      message: '',
+    }));
+    if (!task.steps.length) {
+      task.status = 'done';
+      task.message = plan.summary || '模型未返回可执行步骤，请补充更具体的任务描述';
+      await scrollToBottom();
+      return;
+    }
+    task.status = 'running';
+    task.message = `共 ${task.steps.length} 步，开始执行`;
+
+    let extracted = '';
+    for (let i = 0; i < task.steps.length; i += 1) {
+      if (token !== browserTaskToken) return;
+      const step = task.steps[i];
+      if (isSensitiveStep(step)) {
+        step.status = 'confirm';
+        task.status = 'confirm';
+        task.message = `第 ${i + 1} 步涉及敏感操作，请确认后继续`;
+        await scrollToBottom();
+        const approved = await new Promise<boolean>((resolve) => {
+          browserConfirmResolve = resolve;
+        });
+        browserConfirmResolve = null;
+        if (token !== browserTaskToken) return;
+        if (!approved) {
+          step.status = 'skipped';
+          step.message = '用户已取消';
+          for (let j = i + 1; j < task.steps.length; j += 1) {
+            task.steps[j].status = 'skipped';
+          }
+          task.status = 'cancelled';
+          task.message = '已取消敏感操作，任务中止';
+          return;
+        }
+      }
+
+      step.status = 'running';
+      task.status = 'running';
+      task.message = `正在执行第 ${i + 1}/${task.steps.length} 步…`;
+      await scrollToBottom();
+      const result = await executeBrowserStep(tabId, step);
+      if (token !== browserTaskToken) return;
+      if (!result.ok) {
+        step.message = result.error ?? '执行失败';
+        failBrowserTask(`第 ${i + 1} 步执行失败：${step.message}。建议检查页面状态或刷新后重试`);
+        return;
+      }
+      step.status = 'done';
+      step.message = result.message ?? '完成';
+      if (result.text) extracted = result.text;
+
+      const isNavigation =
+        step.action === 'navigate' ||
+        step.action === 'back' ||
+        (step.action === 'click' && !!result.url && result.url !== snapshot.url);
+      if (isNavigation) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+    }
+    task.status = 'done';
+    task.message = extracted ? `任务已完成，提取内容：\n${extracted}` : '任务已完成';
+    await scrollToBottom();
+  } catch (e) {
+    if (token !== browserTaskToken) return;
+    failBrowserTask((e as Error).message || '浏览器任务执行失败，请稍后重试');
+  }
+}
+
+function handleSend() {
+  if (activeMenu.value === 'browser' && view.value === 'chat') {
+    void runBrowserTask();
+    return;
+  }
+  void send();
+}
+
+function stopCurrent() {
+  if (browserTaskRunning.value) {
+    stopBrowserTask();
+    return;
+  }
+  void stop();
+}
+
 async function send() {
   const content = input.value.trim();
   if (!content || streaming.value) return;
@@ -515,6 +768,17 @@ async function stop() {
 }
 
 async function onMenu(action: MenuAction) {
+  if (action === 'browser') {
+    if (activeMenu.value === 'browser' && view.value === 'chat') {
+      exitBrowserMode();
+      return;
+    }
+    view.value = 'chat';
+    activeMenu.value = 'browser';
+    return;
+  }
+  if (activeMenu.value === 'browser' || browserTask.value) closeBrowserTask();
+  else if (browserTaskRunning.value) stopBrowserTask();
   activeMenu.value = action;
   switch (action) {
     case 'new':
@@ -528,18 +792,21 @@ async function onMenu(action: MenuAction) {
     case 'translate':
       await startCapture(action);
       break;
-    case 'browser':
-      break;
     case 'upload':
       openFilePicker();
       break;
   }
 }
 
+function exitBrowserMode() {
+  closeBrowserTask();
+  activeMenu.value = 'new';
+}
+
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
-    void send();
+    handleSend();
   }
 }
 </script>
@@ -551,6 +818,10 @@ function onKeydown(event: KeyboardEvent) {
     </template>
     <template v-else>
       <AppHeader @open-settings="openSettings" />
+      <div v-if="browserMode" class="browser-mode-bar" role="status">
+        <span>浏览器控制模式已开启：描述任务后将自动操作当前网页</span>
+        <button type="button" @click="exitBrowserMode">关闭</button>
+      </div>
       <div class="body">
         <LeftMenu :active="activeMenu" @action="onMenu" />
         <div class="content">
@@ -560,17 +831,24 @@ function onKeydown(event: KeyboardEvent) {
             @deleted="onSessionDeleted"
           />
           <template v-else>
-            <div v-if="captureError" class="capture-error-popup" role="alert">
-              <div class="capture-error-head">
-                <strong>{{
-                  captureResult?.mode === 'translate' ? '截图翻译失败' : '截图提取文字失败'
-                }}</strong>
-                <button type="button" v-tooltip="'关闭'" @click="closeCaptureError">
-                  <AppIcon name="close" :size="12" />
-                </button>
-              </div>
-              <div class="capture-error-text">{{ captureError }}</div>
-            </div>
+            <AppErrorAlert
+              v-if="captureError"
+              :title="captureResult?.mode === 'translate' ? '截图翻译失败' : '截图提取文字失败'"
+              :message="captureError"
+              @close="closeCaptureError"
+            />
+            <AppErrorAlert
+              v-if="browserError"
+              title="浏览器控制失败"
+              :message="browserError"
+              @close="browserError = ''"
+            />
+            <AppErrorAlert
+              v-if="error"
+              title="对话出错"
+              :message="error"
+              @close="error = ''"
+            />
             <div ref="chatArea" class="chat-area">
               <template v-if="!messages.length">
                 <div class="welcome">
@@ -580,8 +858,59 @@ function onKeydown(event: KeyboardEvent) {
                 </div>
               </template>
               <MessageBubble v-for="m in messages" :key="m.id" :message="m" />
-              <div v-if="error" class="error-banner">
-                {{ error }}<button @click="error = ''">关闭</button>
+              <div v-if="browserTask" class="browser-task-card">
+                <div class="browser-task-head">
+                  <strong>浏览器控制任务</strong>
+                  <span class="browser-task-status" :class="browserTask.status">
+                    <span
+                      v-if="
+                        browserTask.status === 'planning' || browserTask.status === 'running'
+                      "
+                      class="loading-spinner small"
+                      aria-hidden="true"
+                    />
+                    {{ browserTaskStatusText }}
+                  </span>
+                </div>
+                <p v-if="browserTask.summary" class="browser-task-summary">
+                  {{ browserTask.summary }}
+                </p>
+                <ol v-if="browserTask.steps.length" class="browser-step-list">
+                  <li
+                    v-for="(step, index) in browserTask.steps"
+                    :key="index"
+                    class="browser-step"
+                    :class="step.status"
+                  >
+                    <span class="browser-step-dot" aria-hidden="true" />
+                    <div class="browser-step-body">
+                      <div class="browser-step-label">
+                        {{ index + 1 }}. {{ browserStepLabel(step) }}
+                      </div>
+                      <div v-if="step.message" class="browser-step-message">
+                        {{ step.message }}
+                      </div>
+                    </div>
+                  </li>
+                </ol>
+                <div v-if="browserTask.status === 'confirm'" class="browser-confirm">
+                  <p>该步骤可能涉及支付、提交、删除等敏感操作，确认要继续执行吗？</p>
+                  <div class="browser-confirm-actions">
+                    <button type="button" class="ghost-btn" @click="confirmBrowserStep(false)">
+                      取消
+                    </button>
+                    <button type="button" class="primary-btn" @click="confirmBrowserStep(true)">
+                      确认执行
+                    </button>
+                  </div>
+                </div>
+                <p
+                  v-if="browserTask.message"
+                  class="browser-task-message"
+                  :class="browserTask.status"
+                >
+                  {{ browserTask.message }}
+                </p>
               </div>
             </div>
 
@@ -673,7 +1002,9 @@ function onKeydown(event: KeyboardEvent) {
                   ref="inputEl"
                   v-model="input"
                   rows="2"
-                  placeholder="向 AI 提问…"
+                  :placeholder="
+                    browserMode ? '描述要在当前网页完成的任务…' : '向 AI 提问…'
+                  "
                   @keydown="onKeydown"
                 />
                 <div class="composer-tools">
@@ -691,19 +1022,19 @@ function onKeydown(event: KeyboardEvent) {
                   />
                   <div class="composer-actions">
                     <button
-                      v-if="streaming"
+                      v-if="streaming || browserTaskRunning"
                       class="send-btn stop-btn"
-                      v-tooltip="'停止生成'"
-                      @click="stop"
+                      v-tooltip="browserTaskRunning ? '停止任务' : '停止生成'"
+                      @click="stopCurrent"
                     >
                       <AppIcon name="stop" :size="12" />
                     </button>
                     <button
                       v-else
                       class="send-btn"
-                      v-tooltip="'发送'"
+                      v-tooltip="browserMode ? '执行任务' : '发送'"
                       :disabled="!input.trim()"
-                      @click="send"
+                      @click="handleSend"
                     >
                       <AppIcon name="send" :size="13" />
                     </button>
@@ -818,22 +1149,6 @@ function onKeydown(event: KeyboardEvent) {
 .welcome p {
   font-size: var(--fs-small);
   line-height: 1.7;
-}
-.error-banner {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 8px 10px;
-  margin-bottom: 10px;
-  border-radius: 8px;
-  background: #fdecea;
-  color: var(--color-danger);
-  font-size: var(--fs-small);
-}
-.error-banner button {
-  border: none;
-  background: transparent;
-  color: inherit;
 }
 .composer {
   border-top: 1px solid var(--color-border);
@@ -1135,38 +1450,6 @@ function onKeydown(event: KeyboardEvent) {
   line-height: 1.5;
   color: var(--color-muted);
 }
-.capture-error-popup {
-  flex-shrink: 0;
-  margin: 10px 10px 0;
-  padding: 10px;
-  border: 1px solid var(--color-danger);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  color: var(--color-danger);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
-}
-.capture-error-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 4px;
-  font-size: 12px;
-  font-weight: 600;
-}
-.capture-error-head button {
-  border: none;
-  background: transparent;
-  color: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-.capture-error-text {
-  font-size: 12px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
 .confirm-overlay {
   position: absolute;
   inset: 0;
@@ -1258,5 +1541,157 @@ function onKeydown(event: KeyboardEvent) {
 }
 .confirm-ok:hover {
   background: var(--color-primary-dark);
+}
+/* ---- 浏览器控制模式 ---- */
+.browser-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--color-primary-soft);
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-primary-dark);
+  font-size: var(--fs-small);
+}
+.browser-mode-bar button {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border: 1px solid currentColor;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font-size: 10px;
+}
+.browser-mode-bar button:hover {
+  background: rgba(43, 165, 93, 0.12);
+}
+.browser-task-card {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-alt);
+  font-size: var(--fs-small);
+}
+.browser-task-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--color-text);
+}
+.browser-task-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--color-muted);
+  font-size: 11px;
+}
+.browser-task-status.done {
+  color: var(--color-primary);
+}
+.browser-task-status.error,
+.browser-task-status.cancelled {
+  color: var(--color-danger);
+}
+.browser-task-status.confirm {
+  color: var(--color-warn);
+}
+.browser-task-summary {
+  margin: 6px 0 0;
+  color: var(--color-text);
+  line-height: 1.6;
+}
+.browser-step-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.browser-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--color-text);
+  line-height: 1.5;
+}
+.browser-step-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--color-border);
+}
+.browser-step.running .browser-step-dot {
+  background: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-soft);
+}
+.browser-step.confirm .browser-step-dot {
+  background: var(--color-warn);
+}
+.browser-step.done .browser-step-dot {
+  background: var(--color-primary);
+}
+.browser-step.failed .browser-step-dot {
+  background: var(--color-danger);
+}
+.browser-step.skipped {
+  color: var(--color-muted);
+}
+.browser-step.skipped .browser-step-label {
+  text-decoration: line-through;
+}
+.browser-step-message {
+  color: var(--color-muted);
+  font-size: 11px;
+  word-break: break-word;
+}
+.browser-step.failed .browser-step-message {
+  color: var(--color-danger);
+}
+.browser-confirm {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-warn);
+  border-radius: var(--radius-sm);
+  background: rgba(217, 119, 6, 0.08);
+}
+.browser-confirm p {
+  margin: 0;
+  color: var(--color-warn);
+  line-height: 1.5;
+}
+.browser-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+.browser-confirm-actions .ghost-btn,
+.browser-confirm-actions .primary-btn {
+  padding: 4px 12px;
+  font-size: 11px;
+  border-radius: 14px;
+}
+.browser-task-message {
+  margin: 8px 0 0;
+  color: var(--color-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.6;
+}
+.browser-task-message.done {
+  color: var(--color-primary);
+}
+.browser-task-message.error {
+  padding: 8px 10px;
+  border: 1px solid rgba(217, 48, 37, 0.35);
+  border-radius: var(--radius-sm);
+  background: rgba(217, 48, 37, 0.06);
+  color: var(--color-danger);
 }
 </style>
