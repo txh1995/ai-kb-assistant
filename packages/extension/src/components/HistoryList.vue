@@ -117,7 +117,10 @@ async function removeSession(session: Session) {
     </div>
 
     <div v-if="error" class="history-error">{{ error }}</div>
-    <div v-if="loading" class="empty">加载中…</div>
+    <div v-if="loading" class="empty loading-inline" role="status" aria-live="polite">
+      <span class="loading-spinner small" aria-hidden="true" />
+      <span>加载中…</span>
+    </div>
     <div v-else-if="!groups.length" class="empty">暂无历史会话</div>
 
     <section v-for="group in groups" :key="group.label" class="group">
@@ -312,5 +315,11 @@ async function removeSession(session: Session) {
   color: var(--color-muted);
   font-size: 12px;
   padding: 40px 0;
+}
+.empty.loading-inline {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
 }
 </style>

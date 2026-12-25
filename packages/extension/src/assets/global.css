@@ -158,3 +158,33 @@ textarea {
 .muted {
   color: var(--color-muted);
 }
+/* 统一 loading 指示：所有页面共用同一旋转圆环与文案样式 */
+.loading-spinner {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  color: var(--color-primary);
+  border: 2.5px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: loading-spin 0.75s linear infinite;
+}
+.loading-spinner.small {
+  width: 14px;
+  height: 14px;
+  border-width: 2px;
+}
+.loading-spinner.light {
+  color: #fff;
+}
+.loading-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+@keyframes loading-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

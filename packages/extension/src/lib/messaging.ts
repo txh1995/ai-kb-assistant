@@ -89,18 +89,37 @@ function normalizeError(error: MessagingError): MessagingError {
   return current;
 }
 
+/** 消息响应超时时间，避免后台无响应时调用方永久等待。 */
+const MESSAGE_TIMEOUT_MS = 15000;
+
 /** 普通请求-响应调用（background 转发 API），统一拆包并把错误转成 MessagingError。 */
 export async function callBackground<T = unknown>(req: RuntimeRequest): Promise<T> {
   let resp: RuntimeResponse<T>;
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    resp = (await browser.runtime.sendMessage(req)) as RuntimeResponse<T>;
+    resp = await Promise.race([
+      browser.runtime.sendMessage(req) as Promise<RuntimeResponse<T>>,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error('background message timeout'));
+        }, MESSAGE_TIMEOUT_MS);
+      }),
+    ]);
   } catch {
     throw normalizeError(
-      new MessagingError({
-        code: 'RUNTIME_UNAVAILABLE',
-        message: '扩展后台通信失败，请重新加载扩展后重试',
-      }),
+      new MessagingError(
+        timedOut
+          ? { code: 'TIMEOUT', message: '本地服务响应超时，请确认后端进程正常运行后重试' }
+          : {
+              code: 'RUNTIME_UNAVAILABLE',
+              message: '扩展后台通信失败，请重新加载扩展后重试',
+            },
+      ),
     );
+  } finally {
+    if (timer) clearTimeout(timer);
   }
   for (const interceptor of responseRegistry.all()) resp = interceptor(resp);
   if (!resp?.ok) {

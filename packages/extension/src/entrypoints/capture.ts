@@ -61,8 +61,8 @@ export default defineUnlistedScript(() => {
       const hint = document.createElement('div');
       hint.textContent =
         mode === 'translate'
-          ? '拖拽选择要翻译的区域，按 Esc 取消'
-          : '拖拽选择要提取文字的区域，按 Esc 取消';
+          ? '请在页面上拖拽选择要翻译的区域，按 Esc 取消'
+          : '请在页面上拖拽选择要提取文字的区域，按 Esc 取消';
       Object.assign(hint.style, {
         position: 'absolute',
         top: '16px',
@@ -74,6 +74,8 @@ export default defineUnlistedScript(() => {
         color: '#fff',
         font: '13px/1.5 sans-serif',
         pointerEvents: 'none',
+        whiteSpace: 'nowrap',
+        zIndex: '1',
       });
       overlay.appendChild(hint);
 

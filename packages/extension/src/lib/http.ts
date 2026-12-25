@@ -17,6 +17,8 @@ export interface RequestConfig {
   query?: Record<string, string | number | boolean | null | undefined>;
   headers?: Record<string, string>;
   signal?: AbortSignal;
+  /** 请求超时（毫秒），默认 12 秒，避免后端无响应时页面一直转圈。 */
+  timeoutMs?: number;
 }
 
 export interface HttpResponse<T = unknown> {
@@ -90,6 +92,10 @@ export function localizeApiError(error: ApiError): string {
       return '本地接入令牌不匹配，请在设置页核对后重试';
     case 'INVALID_RESPONSE':
       return '本地服务返回了异常响应，请重启后端后重试';
+    case 'TIMEOUT':
+      return '本地服务响应超时，请确认后端进程正常运行后重试';
+    case 'RUNTIME_UNAVAILABLE':
+      return '扩展后台通信失败，请重新加载扩展后重试';
     case 'INTERNAL_ERROR':
       return '本地服务处理请求时出错，请查看后端日志';
     default:
@@ -167,21 +173,28 @@ async function runErrorInterceptors(error: HttpError): Promise<HttpError> {
 /** 统一请求入口：请求拦截 → fetch → 响应/错误拦截 → 返回 HttpResponse。 */
 export async function httpRequest<T = unknown>(config: RequestConfig): Promise<HttpResponse<T>> {
   const prepared = await prepareRequest(config);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), prepared.config.timeoutMs ?? 12000);
   let response: Response;
   try {
     response = await fetch(prepared.url, {
       method: prepared.config.method,
       headers: prepared.headers,
       body: prepared.config.body === undefined ? undefined : JSON.stringify(prepared.config.body),
-      signal: prepared.config.signal,
+      signal: prepared.config.signal ?? controller.signal,
     });
   } catch {
+    const timedOut = controller.signal.aborted;
     throw await runErrorInterceptors(
       new HttpError({
-        code: 'BACKEND_UNAVAILABLE',
-        message: '无法连接本地后端，请先启动本地服务后重试',
+        code: timedOut ? 'TIMEOUT' : 'BACKEND_UNAVAILABLE',
+        message: timedOut
+          ? '本地服务响应超时，请确认后端进程正常运行后重试'
+          : '无法连接本地后端，请先启动本地服务后重试',
       }),
     );
+  } finally {
+    clearTimeout(timer);
   }
 
   const text = await response.text();

@@ -33,6 +33,7 @@ const captureProcessing = ref(false);
 const captureResult = ref<CaptureResult | null>(null);
 const captureError = ref('');
 let captureErrorTimer: ReturnType<typeof setTimeout> | null = null;
+let captureProcessingTimer: ReturnType<typeof setTimeout> | null = null;
 const chatArea = ref<HTMLElement | null>(null);
 let disconnect: (() => void) | null = null;
 let shortcutBindings: ShortcutBinding[] = [];
@@ -40,12 +41,6 @@ let shortcutBindings: ShortcutBinding[] = [];
 const captureTitle = computed(() =>
   captureResult.value?.mode === 'translate' ? '翻译结果' : '识别结果',
 );
-const captureHintText = computed(() =>
-  captureMode.value === 'translate'
-    ? '请在页面上拖拽选择要翻译的区域，按 Esc 取消…'
-    : '请在页面上拖拽选择要提取文字的区域，按 Esc 取消…',
-);
-
 interface PendingFile {
   id: string;
   file: File;
@@ -76,12 +71,26 @@ function openSettings() {
   messages.value.forEach((m) => {
     if (m.status === 'streaming') m.status = 'stopped';
   });
+  setCaptureProcessing(false);
+  captureStarting.value = false;
+  captureMode.value = null;
+  hideCaptureError();
   activeMenu.value = 'new';
   view.value = 'settings';
 }
 
 function setCaptureProcessing(active: boolean) {
+  if (captureProcessingTimer) {
+    clearTimeout(captureProcessingTimer);
+    captureProcessingTimer = null;
+  }
   captureProcessing.value = active;
+  if (active) {
+    captureProcessingTimer = setTimeout(() => {
+      setCaptureProcessing(false);
+      showCaptureError('识别超时，请确认本地后端已启动后重试');
+    }, 90000);
+  }
 }
 
 function clearCaptureErrorTimer() {
@@ -110,13 +119,13 @@ function showCaptureError(message: string) {
 
 async function startCapture(mode: CaptureMode) {
   captureResult.value = null;
+  captureMode.value = mode;
   hideCaptureError();
   captureStarting.value = true;
   setCaptureProcessing(false);
   await clearCaptureResult();
   try {
     await callBackground({ kind: 'captureStart', mode });
-    captureMode.value = mode;
   } catch (e) {
     captureMode.value = null;
     const message = (e as Error).message;
@@ -138,7 +147,14 @@ async function cancelCapture() {
 }
 
 function applyCaptureResult(result: CaptureResult) {
+  // 只要收到任何返回（识别结果 / 错误 / 取消 / 处理中），先关闭当前 loading
   setCaptureProcessing(false);
+  if (result.capturing) {
+    captureMode.value = result.mode;
+    captureResult.value = null;
+    hideCaptureError();
+    return;
+  }
   if (result.processing) {
     captureResult.value = null;
     hideCaptureError();
@@ -244,8 +260,12 @@ onMounted(async () => {
     applyCaptureResult(stored);
   }
   browser.storage.onChanged.addListener((changes) => {
-    const value = changes.captureResult?.newValue as CaptureResult | undefined;
-    if (value) applyCaptureResult(value);
+    if (changes.captureResult) {
+      // 任何返回都先关闭 loading，再处理结果 / 错误 / 取消
+      setCaptureProcessing(false);
+      const value = changes.captureResult.newValue as CaptureResult | undefined;
+      if (value) applyCaptureResult(value);
+    }
     const updated = changes.settings?.newValue as { shortcuts?: ShortcutBinding[] } | undefined;
     if (updated?.shortcuts) shortcutBindings = updated.shortcuts;
   });
@@ -253,6 +273,8 @@ onMounted(async () => {
 
 onUnmounted(() => {
   clearCaptureErrorTimer();
+  setCaptureProcessing(false);
+  void cancelCapture();
 });
 
 async function scrollToBottom() {
@@ -659,19 +681,19 @@ function onKeydown(event: KeyboardEvent) {
       </div>
     </template>
 
-    <div
-      v-if="(captureMode || captureStarting) && !captureProcessing"
-      class="capture-hint"
-      :class="{ loading: captureStarting }"
-    >
-      <span v-if="captureStarting" class="capture-spinner" />
-      <span>{{ captureStarting ? '正在启动截图…' : captureHintText }}</span>
-      <button v-if="!captureStarting" type="button" @click="cancelCapture">取消</button>
+    <div v-if="captureStarting" class="capture-hint loading" role="status" aria-live="polite">
+      <span class="loading-spinner small light" aria-hidden="true" />
+      <span>正在启动截图…</span>
     </div>
 
-    <div v-if="captureProcessing" class="capture-loading-tip" role="status" aria-live="polite">
-      <span class="capture-loading-spinner" />
-      <small>处理中…</small>
+    <div
+      v-if="captureProcessing && view !== 'settings'"
+      class="capture-loading-tip"
+      role="status"
+      aria-live="polite"
+    >
+      <span class="loading-spinner light" aria-hidden="true" />
+      <span>{{ captureMode === 'translate' ? '正在翻译…' : '正在识别文字…' }}</span>
     </div>
 
     <div v-if="pendingFiles.length" class="confirm-overlay" @click.self="cancelPendingFiles">
@@ -1001,44 +1023,21 @@ function onKeydown(event: KeyboardEvent) {
 .capture-hint.loading {
   background: rgba(17, 24, 39, 0.94);
 }
-.capture-spinner {
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
-  border: 2px solid rgba(255, 255, 255, 0.28);
-  border-top-color: #fff;
-  border-radius: 50%;
-  animation: capture-spin 0.7s linear infinite;
-}
-@keyframes capture-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 .capture-loading-tip {
   position: absolute;
-  left: 44px;
-  right: 0;
-  top: 44px;
+  inset: 0;
   z-index: 30;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 16px 12px;
-  pointer-events: none;
-}
-.capture-loading-tip small {
-  color: var(--color-muted);
-  font-size: 11px;
-}
-.capture-loading-spinner {
-  width: 26px;
-  height: 26px;
-  border: 3px solid var(--color-primary-soft);
-  border-top-color: var(--color-primary);
-  border-radius: 50%;
-  animation: capture-spin 0.7s linear infinite;
+  justify-content: center;
+  gap: 10px;
+  padding: 44px 0 0 44px;
+  background: rgba(17, 24, 39, 0.45);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: wait;
 }
 .ocr-result {
   flex-shrink: 0;

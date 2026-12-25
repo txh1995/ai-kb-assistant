@@ -4,13 +4,6 @@ export type ShortcutActionName = 'capture_ocr' | 'capture_translate' | 'control_
 
 const MODIFIERS = ['Ctrl', 'Alt', 'Shift', 'Meta'] as const;
 
-/** 这三个组合键由 manifest.commands 原生处理，避免内容脚本重复触发。 */
-export const CHROME_MANAGED_BINDINGS = new Set(['Alt+Shift+S', 'Alt+Shift+T', 'Alt+Shift+B']);
-
-export function isChromeManagedBinding(binding: string): boolean {
-  return CHROME_MANAGED_BINDINGS.has(binding.replace(/\s+/g, ''));
-}
-
 function normalizeKey(key: string): string {
   if (key === ' ') return 'Space';
   if (key.length === 1) return key.toUpperCase();

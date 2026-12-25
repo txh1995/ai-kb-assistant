@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser';
-import { isChromeManagedBinding, matchesShortcut, type ShortcutActionName } from './shortcuts';
+import { matchesShortcut, type ShortcutActionName } from './shortcuts';
 
 export interface ShortcutBinding {
   action: ShortcutActionName;
@@ -10,7 +10,6 @@ export interface ShortcutBinding {
 export function startShortcutListener(getBindings: () => ShortcutBinding[]): () => void {
   const handler = (event: KeyboardEvent) => {
     for (const item of getBindings()) {
-      if (isChromeManagedBinding(item.binding)) continue;
       if (!matchesShortcut(event, item.binding)) continue;
       event.preventDefault();
       event.stopPropagation();

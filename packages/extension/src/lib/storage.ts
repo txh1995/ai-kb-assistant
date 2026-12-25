@@ -152,10 +152,27 @@ export async function getApiToken(): Promise<string> {
   return cached.apiToken || DEFAULT_SETTINGS.apiToken;
 }
 
+/** 仅读取浏览器本地缓存（不访问后端），供设置页首屏立即渲染。 */
+export async function getCachedSettings(): Promise<Settings> {
+  try {
+    const token = await getApiToken();
+    const cached = await readCache();
+    return mergeSettings(cached, token);
+  } catch {
+    return mergeSettings({}, DEFAULT_SETTINGS.apiToken);
+  }
+}
+
 /** 读取设置：优先后端；首次使用时把本地旧配置迁移到后端；后端不可用则回退缓存。 */
 export async function getSettings(): Promise<Settings> {
-  const token = await getApiToken();
-  const cached = await readCache();
+  let token = DEFAULT_SETTINGS.apiToken;
+  let cached: Partial<Settings> = {};
+  try {
+    token = await getApiToken();
+    cached = await readCache();
+  } catch {
+    // 浏览器存储读取异常时仍使用默认配置，避免调用方一直停留在加载态
+  }
   try {
     let remote = await api.getSettings();
     if (isDefaultLikeBackend(remote) && hasCustomLocalSettings(cached)) {
@@ -217,6 +234,8 @@ export interface CaptureResult {
   /** 翻译模式下的 OCR 原文。 */
   sourceText?: string;
   error?: string;
+  /** 已进入页面框选阶段，用于通知侧边栏显示截图提示。 */
+  capturing?: boolean;
   processing?: boolean;
   cancelled?: boolean;
   updatedAt: number;

@@ -13,8 +13,13 @@ import {
 
 export default defineBackground(() => {
   /** 统一走 http 拦截器：注入鉴权头、解析错误并本地化中文提示。 */
-  async function request(method: HttpMethod, path: string, body?: unknown): Promise<unknown> {
-    return (await httpRequest({ method, path, body })).data;
+  async function request(
+    method: HttpMethod,
+    path: string,
+    body?: unknown,
+    timeoutMs?: number,
+  ): Promise<unknown> {
+    return (await httpRequest({ method, path, body, timeoutMs })).data;
   }
 
   /** SSE 流：复用请求拦截器，读取 data: 行并逐条转成 StreamEvent 推给页面。 */
@@ -36,20 +41,28 @@ export default defineBackground(() => {
       },
     });
     let resp: Response;
+    const controller = new AbortController();
+    const connectTimer = setTimeout(() => controller.abort(), 15000);
     try {
       resp = await fetch(prepared.url, {
         method: 'POST',
         headers: prepared.headers,
         body: JSON.stringify(prepared.config.body),
+        signal: controller.signal,
       });
     } catch {
       port.postMessage({
         type: 'error',
         code: 'MODEL_UNAVAILABLE',
-        message: localizeApiError({ code: 'BACKEND_UNAVAILABLE', message: '' }),
+        message: localizeApiError({
+          code: controller.signal.aborted ? 'TIMEOUT' : 'BACKEND_UNAVAILABLE',
+          message: '',
+        }),
       } satisfies StreamEvent);
       port.disconnect();
       return;
+    } finally {
+      clearTimeout(connectTimer);
     }
     if (!resp.ok || !resp.body) {
       const text = await resp.text().catch(() => '');
@@ -115,6 +128,11 @@ export default defineBackground(() => {
       } as unknown as Parameters<typeof browser.scripting.executeScript>[0];
       await browser.scripting.executeScript(injection);
     } catch {
+      await saveCaptureResult({
+        mode,
+        text: '',
+        error: '无法在当前页面启动截图，请刷新页面后重试',
+      });
       return {
         ok: false,
         error: {
@@ -124,6 +142,7 @@ export default defineBackground(() => {
       };
     }
 
+    await saveCaptureResult({ mode, text: '', capturing: true });
     void browser.tabs.sendMessage(tab.id, { type: 'start-capture', mode }).catch(async () => {
       await saveCaptureResult({
         mode,
@@ -143,6 +162,7 @@ export default defineBackground(() => {
         'POST',
         mode === 'translate' ? '/tools/translate' : '/tools/ocr',
         mode === 'translate' ? { image } : { image, mode },
+        120000,
       )) as { text: string; source_text?: string };
       const text = result.text || (mode === 'translate' ? '翻译结果为空' : '未识别到文字');
       await saveCaptureResult({ mode, text, sourceText: result.source_text });

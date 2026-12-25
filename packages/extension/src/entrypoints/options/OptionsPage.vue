@@ -10,7 +10,7 @@ import {
   type ProviderPreset,
 } from '../../lib/provider-presets';
 import { api } from '../../lib/api';
-import { getSettings, saveSettings, resetSettings } from '../../lib/storage';
+import { getCachedSettings, getSettings, saveSettings, resetSettings } from '../../lib/storage';
 import { applyTheme } from '../../lib/theme';
 import { formatShortcutKey, hasModifier } from '../../lib/shortcuts';
 import { startShortcutListener } from '../../lib/shortcut-listener';
@@ -122,9 +122,8 @@ function normalizeConfigProviders() {
   }
 }
 
-/** 每次进入设置页、切换分区或保存后都从后端重新拉取已保存的数据。 */
-async function refreshSettings() {
-  const loaded = await getSettings();
+/** 把读取到的设置应用到表单状态，缓存与后端两条加载路径共用。 */
+function applyLoadedSettings(loaded: Settings) {
   settings.value = loaded;
   selectedProviderId.value =
     loaded.general.providers.find((p) => p.id === selectedProviderId.value)?.id ??
@@ -140,13 +139,31 @@ async function refreshSettings() {
     '';
   applyTheme(loaded.theme);
   cancelCustomModel();
-  await loadAvailableModels();
-  normalizeConfigProviders();
   for (const config of loaded.model.configs) {
     const max = contextMax(config);
     if (!config.contextSize || config.contextSize < CONTEXT_300K) config.contextSize = CONTEXT_300K;
     if (config.contextSize > max) config.contextSize = max;
   }
+}
+
+/** 先用本地缓存秒开设置页，避免后端或后台通信异常时一直停在加载态。 */
+async function loadCachedSettings() {
+  try {
+    const cached = await getCachedSettings();
+    if (settings.value) return;
+    applyLoadedSettings(cached);
+    normalizeConfigProviders();
+  } catch {
+    // 缓存不可用时继续等待 refreshSettings 的结果
+  }
+}
+
+/** 每次进入设置页、切换分区或保存后都从后端重新拉取已保存的数据。 */
+async function refreshSettings() {
+  const loaded = await getSettings();
+  applyLoadedSettings(loaded);
+  await loadAvailableModels();
+  normalizeConfigProviders();
 }
 
 async function loadBilling() {
@@ -221,19 +238,24 @@ async function checkUpdate() {
 }
 
 watch(active, (next) => {
-  void refreshSettings();
+  void refreshSettings().catch(() => undefined);
   if (next === 'billing') void loadBilling();
   if (next === 'about') void loadAboutInfo();
 });
 
 onMounted(async () => {
-  await refreshSettings();
-  await loadBilling();
-  if (active.value === 'about') void loadAboutInfo();
   document.addEventListener('click', handleDocumentClick);
   stopShortcuts = startShortcutListener(() =>
     capturing.value ? [] : (settings.value?.shortcuts ?? []),
   );
+  void loadCachedSettings();
+  try {
+    await refreshSettings();
+  } catch {
+    // 后端刷新失败时保留本地缓存内容，页面仍可正常使用
+  }
+  void loadBilling();
+  if (active.value === 'about') void loadAboutInfo();
 });
 
 onUnmounted(() => {
@@ -685,7 +707,10 @@ const shortcutLabels: Record<string, string> = {
         <AppIcon name="back" :size="18" />
       </button>
     </header>
-    <div v-if="!settings" class="loading">加载中…</div>
+    <div v-if="!settings" class="loading" role="status" aria-live="polite">
+      <span class="loading-spinner" aria-hidden="true" />
+      <span>加载中…</span>
+    </div>
     <div v-else class="layout">
       <nav class="side-nav">
         <button
@@ -1115,7 +1140,10 @@ const shortcutLabels: Record<string, string> = {
                 <span>当前余额</span>
               </div>
               <strong>{{ billing?.available ? `¥ ${billing.balance.toFixed(2)}` : '—' }}</strong>
-              <small v-if="billingLoading">加载中…</small>
+              <small v-if="billingLoading" class="loading-inline" role="status" aria-live="polite">
+                <span class="loading-spinner small" aria-hidden="true" />
+                <span>加载中…</span>
+              </small>
               <small v-else-if="!billing?.available">
                 {{ billingError || '本地模式无计费数据；切换官方 API 后显示' }}
               </small>
@@ -1215,7 +1243,11 @@ const shortcutLabels: Record<string, string> = {
                   :disabled="updateStatus === 'checking'"
                   @click="checkUpdate"
                 >
-                  <span v-if="updateStatus === 'checking'" class="about-spinner" />
+                  <span
+                    v-if="updateStatus === 'checking'"
+                    class="loading-spinner small light"
+                    aria-hidden="true"
+                  />
                   {{ updateStatus === 'checking' ? '检查中…' : '检查更新' }}
                 </button>
               </div>
@@ -2343,19 +2375,6 @@ label select:focus {
   opacity: 0.7;
   cursor: wait;
 }
-.about-spinner {
-  width: 10px;
-  height: 10px;
-  border: 2px solid rgba(255, 255, 255, 0.35);
-  border-top-color: #fff;
-  border-radius: 50%;
-  animation: about-spin 0.7s linear infinite;
-}
-@keyframes about-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 .about-update-msg {
   margin: 7px 0 0;
   font-size: 11px;
@@ -2431,7 +2450,17 @@ label select:focus {
   font-size: var(--fs-small);
 }
 .loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
   padding: var(--sp-xl);
   color: var(--color-muted);
+  font-size: 12px;
+}
+.options-page.embedded .loading {
+  flex: 1;
+  min-height: 0;
 }
 </style>
