@@ -1,20 +1,28 @@
 <script setup lang="ts">
 import AppIcon from './AppIcon.vue';
 
-export type MenuAction = 'new' | 'history' | 'ocr' | 'translate' | 'browser' | 'upload';
+export type MenuAction =
+  | 'new'
+  | 'history'
+  | 'ocr'
+  | 'translate'
+  | 'translate_page'
+  | 'browser'
+  | 'upload';
 
 const { active } = defineProps<{ active: MenuAction }>();
 const emit = defineEmits<{ (e: 'action', action: MenuAction): void }>();
 
 const items: {
   action: MenuAction;
-  icon: 'new' | 'history' | 'ocr' | 'translate' | 'browser' | 'upload';
+  icon: 'new' | 'history' | 'ocr' | 'translate' | 'page-translate' | 'browser' | 'upload';
   label: string;
 }[] = [
   { action: 'new', icon: 'new', label: '新增会话任务' },
   { action: 'history', icon: 'history', label: '会话历史记录' },
   { action: 'ocr', icon: 'ocr', label: '截图提取文字' },
   { action: 'translate', icon: 'translate', label: '截图翻译文字' },
+  { action: 'translate_page', icon: 'page-translate', label: '翻译整页' },
   { action: 'browser', icon: 'browser', label: '插件控制浏览器模式' },
   { action: 'upload', icon: 'upload', label: '文件上传到当前会话框' },
 ];

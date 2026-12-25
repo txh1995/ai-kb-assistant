@@ -704,6 +704,7 @@ function closePage() {
 const shortcutLabels: Record<string, string> = {
   capture_ocr: '区域截图提取文字',
   capture_translate: '区域截图翻译',
+  translate_page: '翻译整页',
   control_browser: '插件控制浏览器模式',
 };
 </script>
@@ -886,13 +887,28 @@ const shortcutLabels: Record<string, string> = {
             <!-- 功能开关 -->
             <div class="block switch-block">
               <h3>功能开关</h3>
-              <label class="switch-row">
+              <div class="switch-row">
                 <span class="switch-label">
                   <strong>划词辅助助手</strong>
                   <small>选中文本后右键可添加到插件输入框</small>
                 </span>
-                <input type="checkbox" v-model="settings.general.wordSelectionAssistant" />
-              </label>
+                <input
+                  type="checkbox"
+                  v-model="settings.general.wordSelectionAssistant"
+                  aria-label="划词辅助助手"
+                />
+              </div>
+              <div class="switch-row">
+                <span class="switch-label">
+                  <strong>划词翻译</strong>
+                  <small>选中文本后右键可翻译选中文本</small>
+                </span>
+                <input
+                  type="checkbox"
+                  v-model="settings.general.selectionTranslate"
+                  aria-label="划词翻译"
+                />
+              </div>
             </div>
           </section>
 
@@ -2087,6 +2103,9 @@ label select:focus {
   justify-content: space-between;
   align-items: center;
   gap: var(--sp-md);
+}
+.switch-row + .switch-row {
+  margin-top: var(--sp-sm);
 }
 .switch-label strong {
   display: block;

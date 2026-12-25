@@ -20,6 +20,7 @@ class Theme(str, Enum):
 class ShortcutAction(str, Enum):
     capture_ocr = "capture_ocr"
     capture_translate = "capture_translate"
+    translate_page = "translate_page"
     control_browser = "control_browser"
 
 
@@ -54,11 +55,13 @@ class ProviderCreate(BaseModel):
 class GeneralSettingsRead(BaseModel):
     providers: list[ProviderRead]
     wordSelectionAssistant: bool = True
+    selectionTranslate: bool = True
 
 
 class GeneralSettingsWrite(BaseModel):
     providers: list[ProviderWrite] = Field(min_length=1)
     wordSelectionAssistant: bool = True
+    selectionTranslate: bool = True
 
 
 class ModelConfigRead(BaseModel):

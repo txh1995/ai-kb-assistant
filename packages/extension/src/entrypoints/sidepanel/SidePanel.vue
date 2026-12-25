@@ -13,15 +13,18 @@ import { startShortcutListener, type ShortcutBinding } from '../../lib/shortcut-
 import { callBackground, streamChat, type CaptureMode } from '../../lib/messaging';
 import {
   executeBrowserStep,
+  getActivePageText,
   snapshotActiveTab,
   type BrowserStep,
 } from '../../lib/browser-agent';
 import {
   clearBrowserModeRequest,
   clearCaptureResult,
+  clearPageTranslateRequest,
   clearPendingSelection,
   getBrowserModeRequest,
   getCaptureResult,
+  getPageTranslateRequest,
   getPendingSelection,
   getSettings,
   type CaptureResult,
@@ -47,14 +50,26 @@ const browserError = ref('');
 let captureProcessingTimer: ReturnType<typeof setTimeout> | null = null;
 const chatArea = ref<HTMLElement | null>(null);
 const inputEl = ref<HTMLTextAreaElement | null>(null);
+const activeCaptureOrigin = ref<'capture' | 'selection' | 'page'>('capture');
 let lastSelectionAt = 0;
 let lastBrowserModeRequestAt = 0;
+let lastPageTranslateAt = 0;
 let disconnect: (() => void) | null = null;
 let shortcutBindings: ShortcutBinding[] = [];
 
-const captureTitle = computed(() =>
-  captureResult.value?.mode === 'translate' ? '翻译结果' : '识别结果',
-);
+const captureTitle = computed(() => {
+  const origin = captureResult.value?.origin ?? activeCaptureOrigin.value;
+  if (origin === 'page') return '翻译整页';
+  if (origin === 'selection') return '划词翻译';
+  return captureResult.value?.mode === 'translate' ? '翻译结果' : '识别结果';
+});
+const captureErrorTitle = computed(() => {
+  const origin = captureResult.value?.origin ?? activeCaptureOrigin.value;
+  if (origin === 'page') return '翻译整页失败';
+  if (origin === 'selection') return '划词翻译失败';
+  const mode = captureResult.value?.mode ?? captureMode.value;
+  return mode === 'translate' ? '截图翻译失败' : '截图提取文字失败';
+});
 
 type BrowserStepStatus = 'pending' | 'running' | 'confirm' | 'done' | 'failed' | 'skipped';
 type BrowserTaskStatus = 'planning' | 'running' | 'confirm' | 'done' | 'cancelled';
@@ -173,6 +188,7 @@ function showCaptureError(message: string) {
 
 async function startCapture(mode: CaptureMode) {
   captureResult.value = null;
+  activeCaptureOrigin.value = 'capture';
   captureMode.value = mode;
   hideCaptureError();
   captureStarting.value = true;
@@ -224,17 +240,64 @@ function consumeBrowserModeRequest(timestamp: number | null | undefined) {
   void clearBrowserModeRequest();
 }
 
+/** 翻译整页：读取当前页面正文并调用本地翻译接口，结果复用结果面板展示。 */
+async function translatePage() {
+  if (captureProcessing.value) return;
+  captureResult.value = null;
+  hideCaptureError();
+  activeCaptureOrigin.value = 'page';
+  captureMode.value = 'translate';
+  setCaptureProcessing(true);
+  try {
+    const page = await getActivePageText();
+    if (!page.text) throw new Error('当前页面没有可翻译的文本');
+    const result = await api.translateText(page.text);
+    captureResult.value = {
+      mode: 'translate',
+      origin: 'page',
+      text: result.text || '翻译结果为空',
+      sourceText: page.text,
+      updatedAt: Date.now(),
+    };
+  } catch (e) {
+    const message = (e as Error).message || '翻译整页失败，请稍后重试';
+    captureResult.value = {
+      mode: 'translate',
+      origin: 'page',
+      text: '',
+      error: message,
+      updatedAt: Date.now(),
+    };
+    showCaptureError(message);
+  } finally {
+    setCaptureProcessing(false);
+    captureMode.value = null;
+  }
+}
+
+function consumePageTranslateRequest(timestamp: number | null | undefined) {
+  if (!timestamp || timestamp <= lastPageTranslateAt) return;
+  lastPageTranslateAt = timestamp;
+  view.value = 'chat';
+  activeMenu.value = 'translate_page';
+  void clearPageTranslateRequest();
+  void translatePage();
+}
+
 function applyCaptureResult(result: CaptureResult) {
   // 只要收到任何返回（识别结果 / 错误 / 取消 / 处理中），先关闭当前 loading
   setCaptureProcessing(false);
+  if (result.origin === 'selection') view.value = 'chat';
   if (result.capturing) {
     captureMode.value = result.mode;
+    activeCaptureOrigin.value = result.origin ?? 'capture';
     captureResult.value = null;
     hideCaptureError();
     return;
   }
   if (result.processing) {
     captureResult.value = null;
+    activeCaptureOrigin.value = result.origin ?? 'capture';
     hideCaptureError();
     setCaptureProcessing(true);
     return;
@@ -253,7 +316,7 @@ function applyCaptureResult(result: CaptureResult) {
   }
   hideCaptureError();
   captureResult.value = result;
-  if (result.text) {
+  if (result.text && !result.origin) {
     const current = input.value.trim();
     input.value = current ? `${current}\n${result.text}` : result.text;
   }
@@ -346,19 +409,28 @@ onMounted(async () => {
     if (changes.browserModeRequest) {
       consumeBrowserModeRequest(changes.browserModeRequest.newValue as number | undefined);
     }
+    if (changes.pageTranslateRequest) {
+      consumePageTranslateRequest(changes.pageTranslateRequest.newValue as number | undefined);
+    }
     const updated = changes.settings?.newValue as { shortcuts?: ShortcutBinding[] } | undefined;
     if (updated?.shortcuts) shortcutBindings = updated.shortcuts;
   });
 
   const stored = await getCaptureResult();
   if (stored?.processing) {
-    setCaptureProcessing(false);
-    await clearCaptureResult();
+    // 15 秒内的处理中结果视为进行中的任务，继续展示 loading；更早的视为残留并清理
+    if (Date.now() - stored.updatedAt < 15000) {
+      applyCaptureResult(stored);
+    } else {
+      setCaptureProcessing(false);
+      await clearCaptureResult();
+    }
   } else if (stored) {
     applyCaptureResult(stored);
   }
   await consumePendingSelection(await getPendingSelection());
   consumeBrowserModeRequest(await getBrowserModeRequest());
+  consumePageTranslateRequest(await getPageTranslateRequest());
 });
 
 onUnmounted(() => {
@@ -777,6 +849,10 @@ async function onMenu(action: MenuAction) {
     case 'translate':
       await startCapture(action);
       break;
+    case 'translate_page':
+      view.value = 'chat';
+      await translatePage();
+      break;
     case 'upload':
       openFilePicker();
       break;
@@ -818,7 +894,7 @@ function onKeydown(event: KeyboardEvent) {
           <template v-else>
             <AppErrorAlert
               v-if="captureError"
-              :title="captureResult?.mode === 'translate' ? '截图翻译失败' : '截图提取文字失败'"
+              :title="captureErrorTitle"
               :message="captureError"
               @close="closeCaptureError"
             />
@@ -908,7 +984,7 @@ function onKeydown(event: KeyboardEvent) {
                 </div>
               </div>
               <details v-if="captureResult.sourceText" class="ocr-source">
-                <summary>识别原文</summary>
+                <summary>{{ captureResult.origin ? '原文' : '识别原文' }}</summary>
                 <pre>{{ captureResult.sourceText }}</pre>
               </details>
               <pre>{{ captureResult.text }}</pre>

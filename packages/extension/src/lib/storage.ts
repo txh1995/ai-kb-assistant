@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS: Settings = {
       },
     ],
     wordSelectionAssistant: true,
+    selectionTranslate: true,
   },
   model: {
     model: '',
@@ -34,6 +35,7 @@ export const DEFAULT_SETTINGS: Settings = {
   shortcuts: [
     { action: 'capture_ocr', binding: 'Alt+Shift+S' },
     { action: 'capture_translate', binding: 'Alt+Shift+T' },
+    { action: 'translate_page', binding: 'Alt+Shift+P' },
     { action: 'control_browser', binding: 'Alt+Shift+B' },
   ],
   apiToken: 'change-me',
@@ -105,6 +107,7 @@ function isDefaultLikeBackend(remote: Settings): boolean {
     provider?.baseUrl === def.general.providers[0]?.baseUrl &&
     provider?.model === def.general.providers[0]?.model &&
     remote.general.wordSelectionAssistant === def.general.wordSelectionAssistant &&
+    remote.general.selectionTranslate === def.general.selectionTranslate &&
     remote.model.model === def.model.model &&
     remote.model.reasoningLevel === def.model.reasoningLevel &&
     remote.model.configs.length === 1 &&
@@ -127,6 +130,7 @@ function hasCustomLocalSettings(cached: Partial<Settings> | null): boolean {
     provider?.baseUrl !== def.general.providers[0]?.baseUrl ||
     Boolean(provider?.apiKeyMasked) ||
     cached.general.wordSelectionAssistant === false ||
+    cached.general.selectionTranslate === false ||
     (cached.model?.configs?.length ?? 0) > 1 ||
     Boolean(cached.model?.configs?.some((item) => item.model !== def.model.model)) ||
     Object.keys(cached.model?.customModels ?? {}).length > 0 ||
@@ -265,6 +269,8 @@ export interface CaptureResult {
   /** 已进入页面框选阶段，用于通知侧边栏显示截图提示。 */
   capturing?: boolean;
   processing?: boolean;
+  /** 结果来源：截图（默认）/ 划词翻译 / 整页翻译。 */
+  origin?: 'capture' | 'selection' | 'page';
   cancelled?: boolean;
   updatedAt: number;
 }
@@ -321,4 +327,20 @@ export async function getBrowserModeRequest(): Promise<number | null> {
 
 export async function clearBrowserModeRequest(): Promise<void> {
   await browser.storage.local.remove(BROWSER_MODE_KEY);
+}
+
+/** 快捷键触发“翻译整页”时写入的请求时间戳，侧边栏据此自动执行整页翻译。 */
+const PAGE_TRANSLATE_KEY = 'pageTranslateRequest';
+
+export async function savePageTranslateRequest(): Promise<void> {
+  await browser.storage.local.set({ [PAGE_TRANSLATE_KEY]: Date.now() });
+}
+
+export async function getPageTranslateRequest(): Promise<number | null> {
+  const stored = await browser.storage.local.get(PAGE_TRANSLATE_KEY);
+  return (stored[PAGE_TRANSLATE_KEY] as number | undefined) ?? null;
+}
+
+export async function clearPageTranslateRequest(): Promise<void> {
+  await browser.storage.local.remove(PAGE_TRANSLATE_KEY);
 }

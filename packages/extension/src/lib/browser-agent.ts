@@ -93,6 +93,24 @@ export async function snapshotActiveTab(): Promise<{
   return { tabId: tab.id, snapshot: response.data };
 }
 
+export async function getActivePageText(): Promise<{
+  tabId: number;
+  url: string;
+  title: string;
+  text: string;
+}> {
+  const tab = await getActiveTab();
+  const response = await sendToTab<{
+    ok: boolean;
+    data?: { url: string; title: string; text: string };
+    error?: string;
+  }>(tab.id, { type: 'browser-page-text' });
+  if (!response?.ok || !response.data) {
+    throw new Error(response?.error ?? '读取当前页面文本失败，请刷新页面后重试');
+  }
+  return { tabId: tab.id, ...response.data };
+}
+
 export async function executeBrowserStep(
   tabId: number,
   step: BrowserStep,

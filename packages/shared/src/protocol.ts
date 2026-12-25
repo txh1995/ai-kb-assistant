@@ -470,6 +470,11 @@ export interface components {
              * @default true
              */
             wordSelectionAssistant: boolean;
+            /**
+             * Selectiontranslate
+             * @default true
+             */
+            selectionTranslate: boolean;
         };
         /** GeneralSettingsWrite */
         GeneralSettingsWrite: {
@@ -480,6 +485,11 @@ export interface components {
              * @default true
              */
             wordSelectionAssistant: boolean;
+            /**
+             * Selectiontranslate
+             * @default true
+             */
+            selectionTranslate: boolean;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -695,7 +705,7 @@ export interface components {
          * ShortcutAction
          * @enum {string}
          */
-        ShortcutAction: "capture_ocr" | "capture_translate" | "control_browser";
+        ShortcutAction: "capture_ocr" | "capture_translate" | "translate_page" | "control_browser";
         /** ShortcutBindingRead */
         ShortcutBindingRead: {
             action: components["schemas"]["ShortcutAction"];

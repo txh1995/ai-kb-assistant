@@ -84,6 +84,13 @@ function elementLabel(el: Element): string {
   );
 }
 
+function collectPageText(): string {
+  return (document.body?.innerText ?? '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, 6000);
+}
+
 function collectSnapshot(): BrowserPageSnapshot {
   document.querySelectorAll(`[${AGENT_ATTR}]`).forEach((el) => el.removeAttribute(AGENT_ATTR));
   const elements: BrowserElementInfo[] = [];
@@ -281,6 +288,16 @@ export default defineContentScript({
       if (type === 'browser-snapshot') {
         try {
           return Promise.resolve({ ok: true, data: collectSnapshot() });
+        } catch (error) {
+          return Promise.resolve({ ok: false, error: (error as Error).message });
+        }
+      }
+      if (type === 'browser-page-text') {
+        try {
+          return Promise.resolve({
+            ok: true,
+            data: { url: location.href, title: document.title, text: collectPageText() },
+          });
         } catch (error) {
           return Promise.resolve({ ok: false, error: (error as Error).message });
         }

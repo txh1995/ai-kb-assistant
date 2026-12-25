@@ -134,6 +134,14 @@ export const api = {
   billing: () =>
     callBackground<BillingSummary>({ kind: 'api', method: 'GET', path: '/billing/summary' }),
 
+  translateText: (text: string, targetLang = '简体中文') =>
+    callBackground<{ text: string; source_text?: string }>({
+      kind: 'api',
+      method: 'POST',
+      path: '/tools/translate',
+      body: { text, target_lang: targetLang },
+    }),
+
   browserPlan: (payload: {
     task: string;
     page: BrowserPageSnapshot;

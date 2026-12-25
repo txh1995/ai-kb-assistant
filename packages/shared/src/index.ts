@@ -73,6 +73,7 @@ export interface BillingSummary {
 export interface GeneralSettings {
   providers: ProviderConfig[];
   wordSelectionAssistant: boolean;
+  selectionTranslate: boolean;
 }
 
 export interface ModelConfig {
@@ -96,7 +97,7 @@ export interface ModelSettings {
 }
 
 export interface ShortcutBinding {
-  action: 'capture_ocr' | 'capture_translate' | 'control_browser';
+  action: 'capture_ocr' | 'capture_translate' | 'translate_page' | 'control_browser';
   binding: string;
 }
 

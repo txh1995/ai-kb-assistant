@@ -1,6 +1,11 @@
 import { browser, type Browser } from 'wxt/browser';
 import type { ApiError, StreamEvent } from '@ai-kb-assistant/shared';
-import { saveBrowserModeRequest, saveCaptureResult, savePendingSelection } from '../lib/storage';
+import {
+  saveBrowserModeRequest,
+  saveCaptureResult,
+  savePageTranslateRequest,
+  savePendingSelection,
+} from '../lib/storage';
 import type { CaptureMode, RuntimeRequest, RuntimeResponse } from '../lib/messaging';
 import {
   HttpError,
@@ -14,33 +19,50 @@ import {
 export default defineBackground(() => {
   const ADD_SELECTION_MENU_ID = 'ai-assistant-add-selection';
   const ADD_SELECTION_MENU_TITLE = '添加到 AI Assistant 输入框';
+  const TRANSLATE_SELECTION_MENU_ID = 'ai-assistant-translate-selection';
+  const TRANSLATE_SELECTION_MENU_TITLE = '翻译选中文本';
 
-  /** 根据“划词辅助助手”开关重建右键菜单，确保菜单项始终存在。 */
-  function syncSelectionMenu(visible: boolean) {
+  interface SelectionMenuFlags {
+    add: boolean;
+    translate: boolean;
+  }
+  type SelectionSettings = {
+    general?: { wordSelectionAssistant?: boolean; selectionTranslate?: boolean };
+  };
+
+  function readSelectionMenuFlags(settings: SelectionSettings | undefined): SelectionMenuFlags {
+    return {
+      add: settings?.general?.wordSelectionAssistant !== false,
+      translate: settings?.general?.selectionTranslate === true,
+    };
+  }
+
+  /** 根据“划词辅助助手 / 划词翻译”开关重建右键菜单，确保菜单项状态始终一致。 */
+  function syncSelectionMenu(flags: SelectionMenuFlags) {
     browser.contextMenus.removeAll(() => {
-      if (!visible) return;
-      browser.contextMenus.create({
-        id: ADD_SELECTION_MENU_ID,
-        title: ADD_SELECTION_MENU_TITLE,
-        contexts: ['selection'],
-      });
+      if (flags.add) {
+        browser.contextMenus.create({
+          id: ADD_SELECTION_MENU_ID,
+          title: ADD_SELECTION_MENU_TITLE,
+          contexts: ['selection'],
+        });
+      }
+      if (flags.translate) {
+        browser.contextMenus.create({
+          id: TRANSLATE_SELECTION_MENU_ID,
+          title: TRANSLATE_SELECTION_MENU_TITLE,
+          contexts: ['selection'],
+        });
+      }
     });
   }
 
   async function refreshSelectionMenu() {
     const stored = await browser.storage.local.get('settings');
-    const settings = stored.settings as
-      | { general?: { wordSelectionAssistant?: boolean } }
-      | undefined;
-    syncSelectionMenu(settings?.general?.wordSelectionAssistant !== false);
+    syncSelectionMenu(readSelectionMenuFlags(stored.settings as SelectionSettings | undefined));
   }
 
-  browser.contextMenus.onClicked.addListener((info, tab) => {
-    if (info.menuItemId !== ADD_SELECTION_MENU_ID) return;
-    const trimmed = (info.selectionText ?? '').trim();
-    if (!trimmed) return;
-    // 必须在用户手势的同一任务内调用 sidePanel.open，避免等待存储后手势失效
-    void savePendingSelection(trimmed);
+  function openSidePanelForTab(tab?: Browser.tabs.Tab) {
     if (tab?.id != null) {
       void browser.sidePanel.open({ tabId: tab.id }).catch(() => undefined);
       return;
@@ -50,18 +72,73 @@ export default defineBackground(() => {
         void browser.sidePanel.open({ tabId: activeTab.id }).catch(() => undefined);
       }
     });
+  }
+
+  /** 右键翻译选中文本：先展示处理中，再调用本地翻译接口并回写结果或错误。 */
+  function translateSelection(text: string, tab?: Browser.tabs.Tab) {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    // 必须在用户手势的同一任务内调用 sidePanel.open，避免等待存储后手势失效
+    void saveCaptureResult({
+      mode: 'translate',
+      origin: 'selection',
+      text: '',
+      processing: true,
+    });
+    openSidePanelForTab(tab);
+    void (async () => {
+      try {
+        const result = (await request(
+          'POST',
+          '/tools/translate',
+          { text: trimmed },
+          120000,
+        )) as { text: string; source_text?: string };
+        await saveCaptureResult({
+          mode: 'translate',
+          origin: 'selection',
+          text: result.text || '翻译结果为空',
+          sourceText: result.source_text || trimmed,
+        });
+      } catch (e) {
+        const apiError: ApiError =
+          e instanceof HttpError
+            ? e.apiError
+            : ((e as { apiError?: ApiError }).apiError ?? {
+                code: 'CAPTURE_FAILED',
+                message: (e as Error).message,
+              });
+        await saveCaptureResult({
+          mode: 'translate',
+          origin: 'selection',
+          text: '',
+          error: localizeApiError(apiError),
+        });
+      }
+    })();
+  }
+
+  browser.contextMenus.onClicked.addListener((info, tab) => {
+    const trimmed = (info.selectionText ?? '').trim();
+    if (!trimmed) return;
+    if (info.menuItemId === ADD_SELECTION_MENU_ID) {
+      void savePendingSelection(trimmed);
+      openSidePanelForTab(tab);
+      return;
+    }
+    if (info.menuItemId === TRANSLATE_SELECTION_MENU_ID) {
+      translateSelection(trimmed, tab);
+    }
   });
 
   void refreshSelectionMenu();
   browser.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes.settings) return;
-    const oldEnabled =
-      (changes.settings.oldValue as { general?: { wordSelectionAssistant?: boolean } } | undefined)
-        ?.general?.wordSelectionAssistant !== false;
-    const newEnabled =
-      (changes.settings.newValue as { general?: { wordSelectionAssistant?: boolean } } | undefined)
-        ?.general?.wordSelectionAssistant !== false;
-    if (oldEnabled !== newEnabled) syncSelectionMenu(newEnabled);
+    const oldFlags = readSelectionMenuFlags(changes.settings.oldValue as SelectionSettings | undefined);
+    const newFlags = readSelectionMenuFlags(changes.settings.newValue as SelectionSettings | undefined);
+    if (oldFlags.add !== newFlags.add || oldFlags.translate !== newFlags.translate) {
+      syncSelectionMenu(newFlags);
+    }
   });
 
   /** 统一走 http 拦截器：注入鉴权头、解析错误并本地化中文提示。 */
@@ -243,6 +320,12 @@ export default defineBackground(() => {
 
     if (action === 'capture_ocr' || action === 'capture_translate') {
       await startCapture(action === 'capture_ocr' ? 'ocr' : 'translate');
+    } else if (action === 'translate_page') {
+      const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id != null) {
+        void savePageTranslateRequest();
+        await browser.sidePanel.open({ tabId: tab.id }).catch(() => undefined);
+      }
     } else if (action === 'control_browser') {
       const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
       if (tab?.id != null) {

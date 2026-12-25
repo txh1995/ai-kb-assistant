@@ -1,6 +1,10 @@
 /** 快捷键组合键的规范化与匹配，供设置页录入与内容脚本监听共用。 */
 
-export type ShortcutActionName = 'capture_ocr' | 'capture_translate' | 'control_browser';
+export type ShortcutActionName =
+  | 'capture_ocr'
+  | 'capture_translate'
+  | 'translate_page'
+  | 'control_browser';
 
 const MODIFIERS = ['Ctrl', 'Alt', 'Shift', 'Meta'] as const;
 

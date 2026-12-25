@@ -468,6 +468,7 @@ class ResetDefaultsTestCase(unittest.TestCase):
         self.assertEqual((provider.name, provider.baseUrl, provider.model, provider.apiKey), ("", "", "", ""))
         self.assertEqual(result.model.model, "")
         self.assertEqual(result.model.reasoningLevel, "")
+        self.assertTrue(result.general.selectionTranslate)
         self.assertEqual(result.model.customModels, {})
         config = result.model.configs[0]
         self.assertEqual(
@@ -522,15 +523,57 @@ class ShortcutSettingsTestCase(unittest.TestCase):
             PASSPHRASE,
         )
         loaded = load_settings(self.session, PASSPHRASE)
-        self.assertEqual(loaded.shortcuts[0].binding, "Ctrl+Alt+O")
-        self.assertEqual(loaded.shortcuts[2].binding, "Ctrl+Alt+B")
+        bindings = {item.action.value: item.binding for item in loaded.shortcuts}
+        self.assertEqual(bindings["capture_ocr"], "Ctrl+Alt+O")
+        self.assertEqual(bindings["control_browser"], "Ctrl+Alt+B")
+        self.assertEqual(bindings["translate_page"], "Alt+Shift+P")
 
         reset = reset_settings(self.session, PASSPHRASE, scope="shortcuts")
         self.assertEqual([item.binding for item in reset.shortcuts], [
             "Alt+Shift+S",
             "Alt+Shift+T",
+            "Alt+Shift+P",
             "Alt+Shift+B",
         ])
+
+
+class SelectionAssistantSettingsTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.engine = create_engine("sqlite://")
+        SQLModel.metadata.create_all(self.engine)
+        self.session = Session(self.engine)
+
+    def tearDown(self) -> None:
+        self.session.close()
+        self.engine.dispose()
+
+    def test_selection_translate_roundtrip_and_reset(self) -> None:
+        payload = SettingsWrite(
+            general={
+                "providers": [
+                    {
+                        "id": "local-default",
+                        "type": "local",
+                        "name": "",
+                        "baseUrl": "",
+                        "model": "",
+                    }
+                ],
+                "wordSelectionAssistant": True,
+                "selectionTranslate": True,
+            },
+            model={
+                "model": "",
+                "reasoningLevel": "",
+                "configs": [{"id": "model-default", "model": "", "reasoningLevel": ""}],
+            },
+            shortcuts=[],
+        )
+        saved = save_settings(self.session, payload, PASSPHRASE)
+        self.assertTrue(saved.general.wordSelectionAssistant)
+        self.assertTrue(saved.general.selectionTranslate)
+        reset = reset_settings(self.session, PASSPHRASE, scope="general")
+        self.assertTrue(reset.general.selectionTranslate)
 
 
 class SystemInfoTestCase(unittest.TestCase):

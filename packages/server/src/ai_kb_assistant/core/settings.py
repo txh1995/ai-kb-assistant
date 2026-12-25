@@ -45,8 +45,10 @@ DEFAULT_MODEL = ModelSettingsRead(
 DEFAULT_SHORTCUTS = [
     ShortcutBindingRead(action=ShortcutAction.capture_ocr, binding="Alt+Shift+S"),
     ShortcutBindingRead(action=ShortcutAction.capture_translate, binding="Alt+Shift+T"),
+    ShortcutBindingRead(action=ShortcutAction.translate_page, binding="Alt+Shift+P"),
     ShortcutBindingRead(action=ShortcutAction.control_browser, binding="Alt+Shift+B"),
 ]
+_SHORTCUT_ORDER = {item.action.value: index for index, item in enumerate(DEFAULT_SHORTCUTS)}
 
 
 def _get_setting(session: Session, key: str) -> str | None:
@@ -99,6 +101,7 @@ def load_settings(session: Session, passphrase: str) -> SettingsRead:
         providers = [DEFAULT_PROVIDER.model_copy()]
 
     word_assistant = (_get_setting(session, "word_selection_assistant") or "true").lower() == "true"
+    selection_translate = (_get_setting(session, "selection_translate") or "true").lower() == "true"
     theme_value = _get_setting(session, "theme") or Theme.light.value
     model_json = _get_setting(session, "model")
     model = (
@@ -114,11 +117,20 @@ def load_settings(session: Session, passphrase: str) -> SettingsRead:
         if shortcut_rows
         else [item.model_copy() for item in DEFAULT_SHORTCUTS]
     )
+    # 兼容旧数据：后端新增的动作若不在已保存列表里则补上默认快捷键
+    present_shortcuts = {item.action for item in shortcuts}
+    for default_item in DEFAULT_SHORTCUTS:
+        if default_item.action not in present_shortcuts:
+            shortcuts.append(default_item.model_copy())
+    shortcuts.sort(
+        key=lambda item: _SHORTCUT_ORDER.get(item.action.value, len(_SHORTCUT_ORDER))
+    )
 
     return SettingsRead(
         general=GeneralSettingsRead(
             providers=providers,
             wordSelectionAssistant=word_assistant,
+            selectionTranslate=selection_translate,
         ),
         model=model,
         shortcuts=shortcuts,
@@ -168,6 +180,7 @@ def save_settings(session: Session, payload: SettingsWrite, passphrase: str) -> 
         session.add(Shortcut(action=shortcut.action.value, binding=shortcut.binding))
 
     _set_setting(session, "word_selection_assistant", str(payload.general.wordSelectionAssistant).lower())
+    _set_setting(session, "selection_translate", str(payload.general.selectionTranslate).lower())
     _set_setting(session, "theme", payload.theme.value)
     _set_setting(session, "model", payload.model.model_dump_json())
     session.commit()
@@ -192,6 +205,7 @@ def reset_settings(
             )
         )
         _set_setting(session, "word_selection_assistant", "true")
+        _set_setting(session, "selection_translate", "true")
     if scope in (None, "model"):
         _set_setting(session, "model", DEFAULT_MODEL.model_dump_json())
     if scope in (None, "shortcuts"):
@@ -238,6 +252,7 @@ def add_provider(
             general={
                 "providers": providers,
                 "wordSelectionAssistant": current.general.wordSelectionAssistant,
+                "selectionTranslate": current.general.selectionTranslate,
             },
             model=current.model.model_dump(),
             shortcuts=current.shortcuts,
