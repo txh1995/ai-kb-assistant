@@ -19,11 +19,6 @@ class StopRequest(BaseModel):
     session_id: str
 
 
-class ChatAck(BaseModel):
-    session_id: str
-    message_id: str
-
-
 class ModelRead(BaseModel):
     id: str
     name: str

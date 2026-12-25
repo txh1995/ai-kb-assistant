@@ -65,7 +65,7 @@ def billing_summary(
 ) -> BillingSummary:
     settings = load_settings(db, config.api_token)
     provider = settings.general.providers[0]
-    api_key = provider.apiKey or config.deepseek_api_key
+    api_key = provider.apiKey or config.official_api_key
     if provider.type != "official" or not api_key:
         return BillingSummary(available=False)
 

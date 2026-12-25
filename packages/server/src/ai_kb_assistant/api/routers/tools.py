@@ -7,6 +7,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 from fastapi import APIRouter, Depends, status
@@ -14,11 +15,13 @@ from sqlmodel import Session as DBSession
 
 from ...config import Settings as AppSettings
 from ...config import get_settings
+from ...core.llm import chat_endpoint, resolve_official_provider
 from ...core.ocr import extract_text
 from ...core.settings import load_settings
 from ...db.session import get_session
 from ...schemas import (
     ImageEnhanceRequest,
+    ProviderRead,
     ImageEnhanceResponse,
     OcrRequest,
     OcrResponse,
@@ -33,7 +36,6 @@ from ..errors import api_error
 router = APIRouter(prefix="/tools", tags=["tools"], dependencies=[Depends(verify_api_token)])
 
 OLLAMA_CHAT_URL = "http://127.0.0.1:11434/api/chat"
-DEEPSEEK_CHAT_URL = "https://api.deepseek.com/chat/completions"
 DEFAULT_MODEL = "deepseek-chat"
 TRANSLATE_TIMEOUT = 20
 
@@ -53,6 +55,13 @@ def _chat_completion(
     with urllib.request.urlopen(request, timeout=TRANSLATE_TIMEOUT) as response:
         body = json.loads(response.read().decode("utf-8"))
 
+    blocks = body.get("content")
+    if isinstance(blocks, list):
+        return "".join(
+            str(block.get("text", ""))
+            for block in blocks
+            if isinstance(block, dict) and block.get("type") == "text"
+        ).strip()
     choices = body.get("choices")
     if isinstance(choices, list) and choices:
         message = choices[0].get("message", {})
@@ -61,59 +70,26 @@ def _chat_completion(
     return str(message.get("content", "")).strip()
 
 
-def _translate_text(text: str, target_lang: str) -> str:
-    """优先本地 Ollama；不可用时退回已配置的官方 DeepSeek API。"""
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                f"你是专业翻译助手。请把用户提供的文本准确、通顺地翻译成{target_lang}，"
-                "只输出译文，不要添加解释、注释或原文。"
-            ),
-        },
-        {"role": "user", "content": text},
-    ]
-    try:
-        result = _chat_completion(
-            OLLAMA_CHAT_URL,
-            {"model": DEFAULT_MODEL, "stream": False, "messages": messages},
-        )
-        if result:
-            return result
-    except (urllib.error.URLError, OSError, ValueError):
-        pass
-
-    api_key = get_settings().deepseek_api_key
-    if api_key:
-        try:
-            result = _chat_completion(
-                DEEPSEEK_CHAT_URL,
-                {"model": DEFAULT_MODEL, "stream": False, "messages": messages},
-                {"Authorization": f"Bearer {api_key}"},
-            )
-            if result:
-                return result
-        except (urllib.error.URLError, OSError, ValueError):
-            pass
-        reason = "，官方 API 调用失败"
-    else:
-        reason = "，且未配置 DEEPSEEK_API_KEY"
-
-    raise RuntimeError(
-        "没有可用的翻译模型：本地 Ollama 未启动或未安装 deepseek-chat" + reason
-    )
-
-
+TRANSLATE_SYSTEM = (
+    "你是专业翻译助手。请把用户提供的文本准确、通顺地翻译成{target_lang}，"
+    "只输出译文，不要添加解释、注释或原文。"
+)
 PROMPT_SYSTEM = (
     "你是专业的 AI 提示词工程师。请根据用户提供的截图文字内容，提炼核心需求，"
     "生成一段清晰、具体、可直接使用的中文提示词。只输出提示词正文，不要解释、不要加标题。"
 )
 
 
-def _generate_prompt(text: str) -> str:
-    """根据截图识别出的文本生成提示词，优先本地 Ollama，不可用时退回官方 API。"""
+def _chat_with_fallback(
+    system_prompt: str,
+    text: str,
+    label: str,
+    providers: Sequence[ProviderRead] | None = None,
+    config: AppSettings | None = None,
+) -> str:
+    """优先本地 Ollama；不可用时退回设置页配置的官方厂商或环境变量兜底接入。"""
     messages = [
-        {"role": "system", "content": PROMPT_SYSTEM},
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": text},
     ]
     try:
@@ -126,23 +102,74 @@ def _generate_prompt(text: str) -> str:
     except (urllib.error.URLError, OSError, ValueError):
         pass
 
-    api_key = get_settings().deepseek_api_key
-    if api_key:
-        try:
-            result = _chat_completion(
-                DEEPSEEK_CHAT_URL,
-                {"model": DEFAULT_MODEL, "stream": False, "messages": messages},
-                {"Authorization": f"Bearer {api_key}"},
-            )
-            if result:
-                return result
-        except (urllib.error.URLError, OSError, ValueError):
-            pass
-        reason = "，官方 API 调用失败"
-    else:
-        reason = "，且未配置 DEEPSEEK_API_KEY"
+    cfg = config if isinstance(config, AppSettings) else get_settings()
+    try:
+        base_url, api_key, model = resolve_official_provider(
+            providers or [],
+            cfg.official_api_key,
+            fallback_base_url=cfg.official_base_url,
+            fallback_model=cfg.official_model,
+        )
+    except ValueError:
+        raise RuntimeError(
+            f"没有可用的{label}模型：本地 Ollama 未启动，且未配置官方模型接入"
+        ) from None
 
-    raise RuntimeError("没有可用的提示词生成模型：本地 Ollama 未启动或未安装 deepseek-chat" + reason)
+    url, headers, anthropic = chat_endpoint(base_url, api_key)
+    upstream: dict[str, Any] = (
+        {
+            "model": model,
+            "max_tokens": 4096,
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": text}],
+        }
+        if anthropic
+        else {"model": model, "stream": False, "messages": messages}
+    )
+    try:
+        result = _chat_completion(url, upstream, headers)
+        if result:
+            return result
+    except (urllib.error.URLError, OSError, ValueError):
+        pass
+    raise RuntimeError(f"没有可用的{label}模型：官方模型调用失败，请检查接入配置")
+
+
+def _translate_text(
+    text: str,
+    target_lang: str,
+    providers: Sequence[ProviderRead] | None = None,
+    config: AppSettings | None = None,
+) -> str:
+    return _chat_with_fallback(
+        TRANSLATE_SYSTEM.format(target_lang=target_lang), text, "翻译", providers, config
+    )
+
+
+def _generate_prompt(
+    text: str,
+    providers: Sequence[ProviderRead] | None = None,
+    config: AppSettings | None = None,
+) -> str:
+    return _chat_with_fallback(PROMPT_SYSTEM, text, "提示词生成", providers, config)
+
+
+def _extract_source(image: str | None, text: str | None, empty_message: str) -> str:
+    """从图片 OCR 或纯文本中解析待处理文本，并统一转换识别失败与空输入错误。"""
+    source = text
+    if image:
+        try:
+            source = extract_text(image)
+        except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
+            raise api_error(
+                status.HTTP_502_BAD_GATEWAY,
+                "OCR_UNAVAILABLE",
+                "文字识别服务暂时不可用，请检查本地 OCR 模型",
+                str(exc),
+            ) from exc
+    if not source or not source.strip():
+        raise api_error(status.HTTP_400_BAD_REQUEST, "EMPTY_INPUT", empty_message)
+    return source.strip()
 
 
 @router.post("/ocr", response_model=OcrResponse)
@@ -158,35 +185,30 @@ def ocr(payload: OcrRequest) -> OcrResponse:
         ) from exc
 
 
+def _official_context(
+    db: DBSession | None,
+    config: AppSettings | None,
+) -> tuple[list[ProviderRead], AppSettings]:
+    cfg = config if isinstance(config, AppSettings) else get_settings()
+    providers = load_settings(db, cfg.api_token).general.providers if isinstance(db, DBSession) else []
+    return providers, cfg
+
+
 @router.post("/translate", response_model=TranslateResponse)
-def translate(payload: TranslateRequest) -> TranslateResponse:
-    source = payload.text
-    if payload.image:
-        try:
-            source = extract_text(payload.image)
-        except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
-            raise api_error(
-                status.HTTP_502_BAD_GATEWAY,
-                "OCR_UNAVAILABLE",
-                "文字识别服务暂时不可用，请检查本地 OCR 模型",
-                str(exc),
-            ) from exc
-
-    if not source or not source.strip():
-        raise api_error(
-            status.HTTP_400_BAD_REQUEST,
-            "EMPTY_INPUT",
-            "未识别到可翻译的文字",
-        )
-
-    source = source.strip()
+def translate(
+    payload: TranslateRequest,
+    db: DBSession | None = Depends(get_session),
+    config: AppSettings | None = Depends(get_settings),
+) -> TranslateResponse:
+    providers, cfg = _official_context(db, config)
+    source = _extract_source(payload.image, payload.text, "未识别到可翻译的文字")
     try:
-        translated = _translate_text(source, payload.target_lang)
+        translated = _translate_text(source, payload.target_lang, providers, cfg)
     except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
         raise api_error(
             status.HTTP_502_BAD_GATEWAY,
             "TRANSLATE_UNAVAILABLE",
-            "没有可用的翻译模型：本地模型服务未启动或未安装所需模型，且未配置官方 API 密钥",
+            "没有可用的翻译模型：本地模型服务未启动或未配置官方模型接入",
             str(exc),
         ) from exc
 
@@ -194,39 +216,24 @@ def translate(payload: TranslateRequest) -> TranslateResponse:
 
 
 @router.post("/prompt", response_model=PromptResponse)
-def prompt(payload: PromptRequest) -> PromptResponse:
-    source = payload.text
-    if payload.image:
-        try:
-            source = extract_text(payload.image)
-        except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
-            raise api_error(
-                status.HTTP_502_BAD_GATEWAY,
-                "OCR_UNAVAILABLE",
-                "文字识别服务暂时不可用，请检查本地 OCR 模型",
-                str(exc),
-            ) from exc
-
-    if not source or not source.strip():
-        raise api_error(
-            status.HTTP_400_BAD_REQUEST,
-            "EMPTY_INPUT",
-            "未识别到可用于生成提示词的文字",
-        )
-
-    source = source.strip()
+def prompt(
+    payload: PromptRequest,
+    db: DBSession | None = Depends(get_session),
+    config: AppSettings | None = Depends(get_settings),
+) -> PromptResponse:
+    providers, cfg = _official_context(db, config)
+    source = _extract_source(payload.image, payload.text, "未识别到可用于生成提示词的文字")
     try:
-        generated = _generate_prompt(source)
+        generated = _generate_prompt(source, providers, cfg)
     except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
         raise api_error(
             status.HTTP_502_BAD_GATEWAY,
             "PROMPT_UNAVAILABLE",
-            "没有可用的提示词生成模型：本地模型服务未启动或未安装所需模型，且未配置官方 API 密钥",
+            "没有可用的提示词生成模型：本地模型服务未启动或未配置官方模型接入",
             str(exc),
         ) from exc
 
     return PromptResponse(text=generated, source_text=source)
-
 
 
 DEFAULT_ENHANCE_PROMPT = (
@@ -348,7 +355,7 @@ def image_enhance(
             (
                 item
                 for item in providers
-                if item.type == "official" and item.baseUrl and (item.apiKey or config.deepseek_api_key)
+                if item.type == "official" and item.baseUrl and (item.apiKey or config.official_api_key)
             ),
             None,
         )
@@ -358,7 +365,7 @@ def image_enhance(
             "IMAGE_ENHANCE_UNAVAILABLE",
             "未配置可用的图片修复模型，请在设置页配置支持图片编辑的官方 API 接入",
         )
-    api_key = chosen.apiKey or (config.deepseek_api_key if chosen.type == "official" else "")
+    api_key = chosen.apiKey or (config.official_api_key if chosen.type == "official" else "")
     model = payload.model or chosen.model or "gpt-image-1"
     prompt = (payload.prompt or "").strip() or DEFAULT_ENHANCE_PROMPT
     try:

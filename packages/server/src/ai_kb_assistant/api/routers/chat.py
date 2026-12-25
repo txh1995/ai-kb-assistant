@@ -13,6 +13,7 @@ from sqlmodel import Session as DBSession
 from sqlmodel import col, select
 
 from ...config import Settings, get_settings
+from ...core.llm import chat_endpoint
 from ...core.settings import load_settings
 from ...db.models import Message, SessionModel, utcnow
 from ...db.session import engine, get_session
@@ -22,11 +23,6 @@ from ..errors import api_error
 from .billing import record_usage
 
 router = APIRouter(prefix="/chat", tags=["chat"], dependencies=[Depends(verify_api_token)])
-
-FALLBACK_MODELS = [
-    ModelRead(id="deepseek-chat", name="DeepSeek Chat", reasoning=False),
-    ModelRead(id="deepseek-reasoner", name="DeepSeek Reasoner", reasoning=True),
-]
 
 _REASONING_KEYWORDS = ("r1", "reason", "think", "o1", "o3", "o4")
 
@@ -110,7 +106,7 @@ def provider_models(
     provider = next((item for item in settings.general.providers if item.id == provider_id), None)
     if provider is None:
         raise api_error(404, "PROVIDER_NOT_FOUND", "指定的模型提供商不存在")
-    return _discover_provider_models(provider, config.deepseek_api_key)
+    return _discover_provider_models(provider, config.official_api_key)
 
 
 @router.get("/models", response_model=list[ModelRead])
@@ -139,7 +135,7 @@ def list_models(
             result.append(item)
 
     for provider in target_providers:
-        for item in _discover_provider_models(provider, config.deepseek_api_key):
+        for item in _discover_provider_models(provider, config.official_api_key):
             add(item)
 
         # 远端不可用时仍要保留该接入配置的默认模型
@@ -193,18 +189,6 @@ def list_models(
                 providerName=matched.name if matched else None,
             )
         )
-
-    if not result:
-        first = target_providers[0] if target_providers else None
-        for item in FALLBACK_MODELS:
-            add(
-                item.model_copy(
-                    update={
-                        "providerId": first.id if first else None,
-                        "providerName": first.name if first else None,
-                    }
-                )
-            )
 
     return result
 
@@ -347,14 +331,8 @@ def chat_completions(
     messages.append({"role": "user", "content": payload.content})
 
     base_url = chosen.baseUrl.rstrip("/")
-    api_key = chosen.apiKey or (config.deepseek_api_key if chosen.type == "official" else "ollama")
-    anthropic = "api.anthropic.com" in base_url
-    url = f"{base_url}/messages" if anthropic else f"{base_url}/chat/completions"
-    headers = (
-        {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
-        if anthropic
-        else {"Authorization": f"Bearer {api_key}"}
-    )
+    api_key = chosen.apiKey or (config.official_api_key if chosen.type == "official" else "ollama")
+    url, headers, anthropic = chat_endpoint(base_url, api_key)
     if anthropic:
         upstream: dict[str, Any] = {
             "model": model,

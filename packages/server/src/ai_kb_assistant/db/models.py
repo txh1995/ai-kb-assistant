@@ -52,16 +52,6 @@ class ApiProvider(SQLModel, table=True):
     api_key_enc: str | None = None
 
 
-class FileRecord(SQLModel, table=True):
-    __tablename__ = "files"
-
-    id: str = Field(primary_key=True)
-    session_id: str = Field(foreign_key="sessions.id", index=True)
-    filename: str
-    summary: str | None = None
-    created_at: str = Field(default_factory=utcnow)
-
-
 class Shortcut(SQLModel, table=True):
     __tablename__ = "shortcuts"
 

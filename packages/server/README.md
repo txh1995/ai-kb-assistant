@@ -11,7 +11,7 @@ src/ai_kb_assistant/
 │  ├─ deps.py           # X-API-Token 鉴权依赖
 │  └─ routers/          # chat / sessions / settings / tools / billing
 ├─ db/                  # SQLModel 实体、引擎与会话工厂
-├─ core/                # llm（Ollama/官方 API）/ ocr / search 服务封装
+├─ core/                # llm（端点适配与官方接入）/ ocr 服务封装
 ├─ schemas/             # Pydantic 请求响应模型
 └─ config.py            # .env 配置加载
 tests/                  # 后端测试
@@ -25,7 +25,7 @@ cp .env.example .env
 uv run uvicorn ai_kb_assistant.api.app:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-- 配置：`API_TOKEN` 与扩展 options 页一致；官方模式才需要 `DEEPSEEK_API_KEY`。
-- 数据：`DATABASE_URL` 默认指向仓库根 `data/app.db`，可用 `uv run python scripts/init_db.py` 初始化。
+- 配置：`API_TOKEN` 与扩展 options 页一致；官方模型接入优先在设置页配置任意厂商（OpenAI 兼容或 Anthropic），也可用 `OFFICIAL_API_KEY` / `OFFICIAL_BASE_URL` / `OFFICIAL_MODEL` 作兜底（兼容旧名 `DEEPSEEK_API_KEY`）。
+- 数据：`DATABASE_URL` 默认指向仓库根 `data/app.db`，首次启动时自动建表。
 - 协议：`http://127.0.0.1:8000/openapi.json`，前端类型由仓库根 `pnpm protocol` 生成。
 - 测试：`uv run python -m unittest discover -s tests`。

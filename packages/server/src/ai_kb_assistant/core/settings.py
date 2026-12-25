@@ -1,6 +1,5 @@
 """通用设置持久化服务：设置表 + 提供方加密密钥 + 快捷键表。"""
 
-import json
 import uuid
 
 from sqlmodel import Session, select

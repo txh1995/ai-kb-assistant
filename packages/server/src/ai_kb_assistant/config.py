@@ -5,6 +5,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SERVER_DIR = Path(__file__).resolve().parents[2]
@@ -23,9 +24,35 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    deepseek_api_key: str | None = None
+    official_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("OFFICIAL_API_KEY", "DEEPSEEK_API_KEY"),
+        description="官方模型接入兜底密钥，兼容旧名 DEEPSEEK_API_KEY",
+    )
+    official_base_url: str | None = Field(
+        default=None,
+        validation_alias="OFFICIAL_BASE_URL",
+        description="官方模型接入兜底地址，未配置时优先使用设置页里的厂商地址",
+    )
+    official_model: str | None = Field(
+        default=None,
+        validation_alias="OFFICIAL_MODEL",
+        description="官方模型接入兜底模型名",
+    )
     api_token: str = "change-me"
     database_url: str = DEFAULT_DATABASE_URL
+
+    def __init__(self, **data: object) -> None:
+        # 兼容旧代码以 deepseek_api_key= 传参
+        if "deepseek_api_key" in data:
+            legacy = data.pop("deepseek_api_key")
+            data.setdefault("official_api_key", legacy)
+        super().__init__(**data)
+
+    @property
+    def deepseek_api_key(self) -> str | None:
+        """旧配置名别名，逐步迁移到 official_api_key。"""
+        return self.official_api_key
 
 
 @lru_cache

@@ -35,6 +35,7 @@ from ai_kb_assistant.api.routers.sessions import (
 )
 from ai_kb_assistant import config as config_module
 from ai_kb_assistant.config import Settings as ServerSettings
+from ai_kb_assistant.core.llm import chat_endpoint, resolve_official_provider
 from ai_kb_assistant.core.settings import (
     load_settings,
     reset_settings,
@@ -56,7 +57,7 @@ from ai_kb_assistant.schemas import (
     StopRequest,
     TranslateRequest,
 )
-from ai_kb_assistant.schemas.settings import ApiTokenWrite, SettingsWrite
+from ai_kb_assistant.schemas.settings import ApiTokenWrite, ProviderRead, SettingsWrite
 
 PASSPHRASE = "test-token"
 
@@ -211,7 +212,7 @@ class ApiTokenConfigTestCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             env_file = Path(temp_dir) / ".env"
             env_file.write_text(
-                "DEEPSEEK_API_KEY=sk-test\nAPI_TOKEN=old-token\nDATABASE_URL=sqlite:///test.db\n",
+                "OFFICIAL_API_KEY=sk-test\nAPI_TOKEN=old-token\nDATABASE_URL=sqlite:///test.db\n",
                 encoding="utf-8",
             )
             with (
@@ -222,10 +223,99 @@ class ApiTokenConfigTestCase(unittest.TestCase):
                 config_module.set_api_token("new-token")
                 self.assertEqual(
                     env_file.read_text(encoding="utf-8"),
-                    "DEEPSEEK_API_KEY=sk-test\nAPI_TOKEN=new-token\nDATABASE_URL=sqlite:///test.db\n",
+                    "OFFICIAL_API_KEY=sk-test\nAPI_TOKEN=new-token\nDATABASE_URL=sqlite:///test.db\n",
                 )
                 self.assertEqual(config_module.get_settings().api_token, "new-token")
                 config_module.get_settings.cache_clear()
+
+
+class OfficialProviderCompatibilityTestCase(unittest.TestCase):
+    def test_env_aliases_and_legacy_constructor(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "OFFICIAL_API_KEY": "sk-official",
+                "OFFICIAL_BASE_URL": "https://api.example.com/v1",
+                "OFFICIAL_MODEL": "gpt-4o-mini",
+            },
+            clear=False,
+        ):
+            cfg = ServerSettings(api_token=PASSPHRASE)
+        self.assertEqual(cfg.official_api_key, "sk-official")
+        self.assertEqual(cfg.official_base_url, "https://api.example.com/v1")
+        self.assertEqual(cfg.official_model, "gpt-4o-mini")
+        self.assertEqual(cfg.deepseek_api_key, "sk-official")
+
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-legacy"}, clear=False):
+            legacy = ServerSettings(api_token=PASSPHRASE)
+        self.assertEqual(legacy.official_api_key, "sk-legacy")
+        self.assertEqual(
+            ServerSettings(api_token=PASSPHRASE, deepseek_api_key="sk-kwarg").official_api_key,
+            "sk-kwarg",
+        )
+
+    def test_resolve_official_provider_prefers_non_deepseek_vendor(self) -> None:
+        providers = [
+            ProviderRead(
+                id="p1",
+                type="official",
+                name="OpenAI",
+                baseUrl="https://api.openai.com/v1",
+                model="gpt-4o-mini",
+                apiKey="sk-openai",
+            ),
+            ProviderRead(
+                id="p2",
+                type="official",
+                name="DeepSeek",
+                baseUrl="https://api.deepseek.com",
+                model="deepseek-chat",
+                apiKey="sk-deepseek",
+            ),
+        ]
+        base_url, api_key, model = resolve_official_provider(providers, None)
+        self.assertEqual(
+            (base_url, api_key, model), ("https://api.openai.com/v1", "sk-openai", "gpt-4o-mini")
+        )
+        url, headers, anthropic = chat_endpoint(base_url, api_key)
+        self.assertEqual(url, "https://api.openai.com/v1/chat/completions")
+        self.assertEqual(headers["Authorization"], "Bearer sk-openai")
+        self.assertFalse(anthropic)
+
+    def test_anthropic_provider_uses_messages_endpoint(self) -> None:
+        providers = [
+            ProviderRead(
+                id="p1",
+                type="official",
+                name="Claude",
+                baseUrl="https://api.anthropic.com/v1",
+                model="claude-3-5-haiku-latest",
+                apiKey="sk-ant",
+            )
+        ]
+        base_url, api_key, model = resolve_official_provider(providers, None)
+        url, headers, anthropic = chat_endpoint(base_url, api_key)
+        self.assertEqual((url, model), ("https://api.anthropic.com/v1/messages", "claude-3-5-haiku-latest"))
+        self.assertEqual(headers["x-api-key"], "sk-ant")
+        self.assertTrue(anthropic)
+
+    def test_env_fallback_provider_used_without_settings_provider(self) -> None:
+        cfg = ServerSettings(
+            api_token=PASSPHRASE,
+            official_api_key="sk-env",
+            official_base_url="https://api.moonshot.cn/v1",
+            official_model="moonshot-v1-8k",
+        )
+        base_url, api_key, model = resolve_official_provider(
+            [],
+            cfg.official_api_key,
+            fallback_base_url=cfg.official_base_url,
+            fallback_model=cfg.official_model,
+        )
+        self.assertEqual(
+            (base_url, api_key, model),
+            ("https://api.moonshot.cn/v1", "sk-env", "moonshot-v1-8k"),
+        )
 
 
 class ModelListByProviderTestCase(unittest.TestCase):
@@ -264,7 +354,7 @@ class ModelListByProviderTestCase(unittest.TestCase):
         fetch_official.return_value = [ModelRead(id="deepseek-chat", name="deepseek-chat")]
         result = list_models(
             db=self.session,
-            config=ServerSettings(api_token=PASSPHRASE, deepseek_api_key="sk-test"),
+            config=ServerSettings(api_token=PASSPHRASE, official_api_key="sk-test"),
         )
         pairs = {(item.providerId, item.id) for item in result}
         self.assertIn(("local-1", "qwen2.5:7b"), pairs)
@@ -283,7 +373,7 @@ class ModelListByProviderTestCase(unittest.TestCase):
     def test_provider_default_model_kept_when_remote_unavailable(self, _official, _ollama) -> None:
         result = list_models(
             db=self.session,
-            config=ServerSettings(api_token=PASSPHRASE, deepseek_api_key="sk-test"),
+            config=ServerSettings(api_token=PASSPHRASE, official_api_key="sk-test"),
         )
         pairs = {(item.providerId, item.id) for item in result}
         self.assertIn(("local-1", "llama3"), pairs)
@@ -300,7 +390,7 @@ class ModelListByProviderTestCase(unittest.TestCase):
             result = list_models(
                 provider_id="local-1",
                 db=self.session,
-                config=ServerSettings(api_token=PASSPHRASE, deepseek_api_key="sk-test"),
+                config=ServerSettings(api_token=PASSPHRASE, official_api_key="sk-test"),
             )
         self.assertEqual({(item.providerId, item.id) for item in result}, {
             ("local-1", "qwen2.5:7b"),
@@ -313,7 +403,7 @@ class ModelListByProviderTestCase(unittest.TestCase):
             list_models(
                 provider_id="missing",
                 db=self.session,
-                config=ServerSettings(api_token=PASSPHRASE, deepseek_api_key="sk-test"),
+                config=ServerSettings(api_token=PASSPHRASE, official_api_key="sk-test"),
             )
         self.assertEqual(context.exception.status_code, 404)
 
@@ -751,7 +841,11 @@ class OcrAndTranslateTestCase(unittest.TestCase):
             patch.object(tools_router, "extract_text", return_value="Hello"),
             patch.object(tools_router, "_chat_completion", return_value="你好") as chat,
         ):
-            response = tools_router.translate(TranslateRequest(image=self.IMAGE))
+            response = tools_router.translate(
+                TranslateRequest(image=self.IMAGE),
+                db=None,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
         self.assertEqual(response.text, "你好")
         self.assertEqual(response.source_text, "Hello")
         self.assertIn("简体中文", chat.call_args.args[1]["messages"][0]["content"])
@@ -763,32 +857,86 @@ class OcrAndTranslateTestCase(unittest.TestCase):
         ):
             response = tools_router.prompt(
                 PromptRequest(image=self.IMAGE),
+                db=None,
+                config=ServerSettings(api_token=PASSPHRASE),
             )
         self.assertEqual(response.source_text, "一只橘猫在窗台晒太阳")
         self.assertIn("橘猫", response.text)
-        generate.assert_called_once_with("一只橘猫在窗台晒太阳")
+        generate.assert_called_once_with("一只橘猫在窗台晒太阳", [], ServerSettings(api_token=PASSPHRASE))
 
     def test_prompt_route_requires_text(self) -> None:
         with self.assertRaises(HTTPException) as ctx:
-            tools_router.prompt(PromptRequest(text="   "))
+            tools_router.prompt(
+                PromptRequest(text="   "),
+                db=None,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
         self.assertEqual(ctx.exception.status_code, 400)
 
     def test_translate_route_without_model_reports_clear_error(self) -> None:
-        with (
-            patch.object(
-                tools_router, "_chat_completion", side_effect=urllib.error.URLError("refused")
-            ),
-            patch.object(
-                tools_router,
-                "get_settings",
-                return_value=ServerSettings(api_token=PASSPHRASE, deepseek_api_key=None),
-            ),
+        with patch.object(
+            tools_router, "_chat_completion", side_effect=urllib.error.URLError("refused")
         ):
             with self.assertRaises(HTTPException) as ctx:
-                tools_router.translate(TranslateRequest(text="Hello"))
+                tools_router.translate(
+                    TranslateRequest(text="Hello"),
+                    db=None,
+                    config=ServerSettings(api_token=PASSPHRASE, official_api_key=None),
+                )
         self.assertEqual(ctx.exception.status_code, 502)
         self.assertIn("TRANSLATE_UNAVAILABLE", str(ctx.exception.detail))
         self.assertIn("没有可用的翻译模型", str(ctx.exception.detail))
+
+    def test_translate_uses_configured_official_provider(self) -> None:
+        engine = create_engine("sqlite://")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            save_settings(
+                session,
+                SettingsWrite(
+                    general={
+                        "providers": [
+                            {
+                                "id": "p-openai",
+                                "type": "official",
+                                "name": "OpenAI",
+                                "baseUrl": "https://api.openai.com/v1",
+                                "model": "gpt-4o-mini",
+                                "apiKey": "sk-openai",
+                            }
+                        ]
+                    },
+                    model={
+                        "model": "gpt-4o-mini",
+                        "reasoningLevel": "",
+                        "configs": [{"id": "m1", "model": "gpt-4o-mini", "reasoningLevel": ""}],
+                    },
+                    shortcuts=[],
+                ),
+                PASSPHRASE,
+            )
+
+            def fake_chat(url: str, payload: dict, headers: dict | None = None) -> str:
+                if url == tools_router.OLLAMA_CHAT_URL:
+                    raise urllib.error.URLError("refused")
+                return "你好"
+
+            with (
+                patch.object(tools_router, "extract_text", return_value="Hello"),
+                patch.object(tools_router, "_chat_completion", side_effect=fake_chat) as chat,
+            ):
+                response = tools_router.translate(
+                    TranslateRequest(image=self.IMAGE),
+                    db=session,
+                    config=ServerSettings(api_token=PASSPHRASE),
+                )
+        self.assertEqual(response.text, "你好")
+        url = chat.call_args.args[0]
+        payload = chat.call_args.args[1]
+        headers = chat.call_args.args[2]
+        self.assertEqual(url, "https://api.openai.com/v1/chat/completions")
+        self.assertEqual(headers["Authorization"], "Bearer sk-openai")
+        self.assertEqual(payload["model"], "gpt-4o-mini")
 
 
 class ErrorResponseFormatTestCase(unittest.TestCase):

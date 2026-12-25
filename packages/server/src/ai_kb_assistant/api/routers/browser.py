@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, status
 from sqlmodel import Session as DBSession
 
 from ...config import Settings, get_settings
+from ...core.llm import chat_endpoint
 from ...core.settings import load_settings
 from ...db.session import get_session
 from ...schemas import BrowserPlanRead, BrowserPlanRequest, BrowserStep
@@ -135,7 +136,7 @@ def plan_browser_task(
         chosen = next((p for p in providers if p.type == payload.provider), None) or providers[0]
     model = payload.model or chosen.model or settings.model.model
     base_url = chosen.baseUrl.rstrip("/")
-    api_key = chosen.apiKey or (config.deepseek_api_key if chosen.type == "official" else "ollama")
+    api_key = chosen.apiKey or (config.official_api_key if chosen.type == "official" else "ollama")
     if not base_url or (chosen.type == "official" and not api_key):
         raise api_error(
             status.HTTP_502_BAD_GATEWAY,
@@ -143,13 +144,7 @@ def plan_browser_task(
             "未配置可用的模型接入，请先在设置页完成模型配置",
         )
     system, user = _build_prompt(payload)
-    anthropic = "api.anthropic.com" in base_url
-    url = f"{base_url}/messages" if anthropic else f"{base_url}/chat/completions"
-    headers = (
-        {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
-        if anthropic
-        else {"Authorization": f"Bearer {api_key}"}
-    )
+    url, headers, anthropic = chat_endpoint(base_url, api_key)
     upstream: dict[str, Any] = (
         {
             "model": model,
