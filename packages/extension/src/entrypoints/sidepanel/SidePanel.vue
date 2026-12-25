@@ -50,7 +50,7 @@ const browserError = ref('');
 let captureProcessingTimer: ReturnType<typeof setTimeout> | null = null;
 const chatArea = ref<HTMLElement | null>(null);
 const inputEl = ref<HTMLTextAreaElement | null>(null);
-const activeCaptureOrigin = ref<'capture' | 'selection' | 'page'>('capture');
+const activeCaptureOrigin = ref<'capture' | 'page'>('capture');
 let lastSelectionAt = 0;
 let lastBrowserModeRequestAt = 0;
 let lastPageTranslateAt = 0;
@@ -60,13 +60,11 @@ let shortcutBindings: ShortcutBinding[] = [];
 const captureTitle = computed(() => {
   const origin = captureResult.value?.origin ?? activeCaptureOrigin.value;
   if (origin === 'page') return '翻译整页';
-  if (origin === 'selection') return '划词翻译';
   return captureResult.value?.mode === 'translate' ? '翻译结果' : '识别结果';
 });
 const captureErrorTitle = computed(() => {
   const origin = captureResult.value?.origin ?? activeCaptureOrigin.value;
   if (origin === 'page') return '翻译整页失败';
-  if (origin === 'selection') return '划词翻译失败';
   const mode = captureResult.value?.mode ?? captureMode.value;
   return mode === 'translate' ? '截图翻译失败' : '截图提取文字失败';
 });
@@ -287,7 +285,6 @@ function consumePageTranslateRequest(timestamp: number | null | undefined) {
 function applyCaptureResult(result: CaptureResult) {
   // 只要收到任何返回（识别结果 / 错误 / 取消 / 处理中），先关闭当前 loading
   setCaptureProcessing(false);
-  if (result.origin === 'selection') view.value = 'chat';
   if (result.capturing) {
     captureMode.value = result.mode;
     activeCaptureOrigin.value = result.origin ?? 'capture';

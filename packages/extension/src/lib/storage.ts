@@ -269,8 +269,8 @@ export interface CaptureResult {
   /** 已进入页面框选阶段，用于通知侧边栏显示截图提示。 */
   capturing?: boolean;
   processing?: boolean;
-  /** 结果来源：截图（默认）/ 划词翻译 / 整页翻译。 */
-  origin?: 'capture' | 'selection' | 'page';
+  /** 结果来源：截图（默认）/ 整页翻译。 */
+  origin?: 'capture' | 'page';
   cancelled?: boolean;
   updatedAt: number;
 }

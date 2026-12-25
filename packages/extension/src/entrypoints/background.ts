@@ -33,7 +33,7 @@ export default defineBackground(() => {
   function readSelectionMenuFlags(settings: SelectionSettings | undefined): SelectionMenuFlags {
     return {
       add: settings?.general?.wordSelectionAssistant !== false,
-      translate: settings?.general?.selectionTranslate === true,
+      translate: settings?.general?.selectionTranslate !== false,
     };
   }
 
@@ -74,19 +74,36 @@ export default defineBackground(() => {
     });
   }
 
-  /** 右键翻译选中文本：先展示处理中，再调用本地翻译接口并回写结果或错误。 */
+  async function sendToTabWithInject(tabId: number, message: unknown): Promise<void> {
+    try {
+      await browser.tabs.sendMessage(tabId, message);
+      return;
+    } catch {
+      // 扩展更新后旧标签页可能尚未注入内容脚本，补注入后重试一次
+      try {
+        await browser.scripting.executeScript({
+          target: { tabId },
+          files: ['/content-scripts/content.js'],
+        });
+        await browser.tabs.sendMessage(tabId, message);
+      } catch {
+        // 页面不可注入或已关闭时忽略提示
+      }
+    }
+  }
+
+  /** 右键翻译选中文本：在划词位置弹出提示框，先显示翻译中，再展示结果或错误。 */
   function translateSelection(text: string, tab?: Browser.tabs.Tab) {
     const trimmed = text.trim();
     if (!trimmed) return;
-    // 必须在用户手势的同一任务内调用 sidePanel.open，避免等待存储后手势失效
-    void saveCaptureResult({
-      mode: 'translate',
-      origin: 'selection',
-      text: '',
-      processing: true,
-    });
-    openSidePanelForTab(tab);
     void (async () => {
+      let tabId = tab?.id;
+      if (tabId == null) {
+        const [activeTab] = await browser.tabs.query({ active: true, currentWindow: true });
+        tabId = activeTab?.id;
+      }
+      if (tabId == null) return;
+      await sendToTabWithInject(tabId, { type: 'selection-translate', status: 'loading' });
       try {
         const result = (await request(
           'POST',
@@ -94,11 +111,10 @@ export default defineBackground(() => {
           { text: trimmed },
           120000,
         )) as { text: string; source_text?: string };
-        await saveCaptureResult({
-          mode: 'translate',
-          origin: 'selection',
+        await sendToTabWithInject(tabId, {
+          type: 'selection-translate',
+          status: 'success',
           text: result.text || '翻译结果为空',
-          sourceText: result.source_text || trimmed,
         });
       } catch (e) {
         const apiError: ApiError =
@@ -108,11 +124,10 @@ export default defineBackground(() => {
                 code: 'CAPTURE_FAILED',
                 message: (e as Error).message,
               });
-        await saveCaptureResult({
-          mode: 'translate',
-          origin: 'selection',
-          text: '',
-          error: localizeApiError(apiError),
+        await sendToTabWithInject(tabId, {
+          type: 'selection-translate',
+          status: 'error',
+          message: localizeApiError(apiError),
         });
       }
     })();

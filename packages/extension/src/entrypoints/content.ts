@@ -257,6 +257,151 @@ async function executeStep(step: BrowserStep): Promise<BrowserStepResult> {
   }
 }
 
+interface SelectionTranslateState {
+  status: 'loading' | 'success' | 'error';
+  text?: string;
+  message?: string;
+}
+
+let selectionAnchor: { left: number; top: number; bottom: number } | null = null;
+let selectionPopup: HTMLDivElement | null = null;
+let selectionPopupCleanup: (() => void) | null = null;
+
+function ensureSelectionPopupStyle(): void {
+  if (document.getElementById('ai-assistant-selection-translate-style')) return;
+  const style = document.createElement('style');
+  style.id = 'ai-assistant-selection-translate-style';
+  style.textContent =
+    '@keyframes ai-assistant-selection-spin { to { transform: rotate(360deg); } }';
+  (document.head ?? document.documentElement).appendChild(style);
+}
+
+function closeSelectionPopup(): void {
+  selectionPopup?.remove();
+  selectionPopup = null;
+  selectionPopupCleanup?.();
+  selectionPopupCleanup = null;
+}
+
+function positionSelectionPopup(popup: HTMLDivElement): void {
+  const margin = 8;
+  const width = popup.offsetWidth;
+  const height = popup.offsetHeight;
+  const anchor = selectionAnchor;
+  const left = anchor
+    ? Math.max(margin, Math.min(anchor.left, window.innerWidth - width - margin))
+    : (window.innerWidth - width) / 2;
+  let top = anchor ? anchor.bottom + margin : 24;
+  if (anchor && top + height > window.innerHeight - margin) {
+    const above = anchor.top - height - margin;
+    top = above >= margin ? above : Math.max(margin, window.innerHeight - height - margin);
+  }
+  popup.style.left = `${left}px`;
+  popup.style.top = `${top}px`;
+}
+
+/** 在划词位置展示翻译提示框（支持翻译中 / 成功 / 失败三种状态）。 */
+function showSelectionTranslation(state: SelectionTranslateState): void {
+  closeSelectionPopup();
+  ensureSelectionPopupStyle();
+
+  const popup = document.createElement('div');
+  popup.setAttribute('role', 'status');
+  Object.assign(popup.style, {
+    position: 'fixed',
+    zIndex: '2147483647',
+    minWidth: '200px',
+    maxWidth: '320px',
+    padding: '10px 12px',
+    borderRadius: '8px',
+    border: '1px solid #e6ebef',
+    background: '#ffffff',
+    color: '#374151',
+    boxShadow: '0 8px 24px rgba(17, 24, 39, 0.18)',
+    font: '13px/1.6 "Microsoft YaHei", "微软雅黑", sans-serif',
+  });
+
+  const header = document.createElement('div');
+  Object.assign(header.style, {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '8px',
+    marginBottom: '6px',
+    color: '#8a97a6',
+    fontSize: '11px',
+    fontWeight: '600',
+  });
+  const title = document.createElement('span');
+  title.textContent = '划词翻译';
+  const closeButton = document.createElement('button');
+  closeButton.type = 'button';
+  closeButton.textContent = '×';
+  closeButton.setAttribute('aria-label', '关闭');
+  Object.assign(closeButton.style, {
+    padding: '0 2px',
+    border: 'none',
+    background: 'transparent',
+    color: '#8a97a6',
+    fontSize: '15px',
+    lineHeight: '1',
+    cursor: 'pointer',
+  });
+  closeButton.addEventListener('click', closeSelectionPopup);
+  header.append(title, closeButton);
+
+  const body = document.createElement('div');
+  Object.assign(body.style, {
+    maxHeight: '220px',
+    overflowY: 'auto',
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'break-word',
+    fontSize: '13px',
+    lineHeight: '1.6',
+  });
+
+  if (state.status === 'loading') {
+    Object.assign(body.style, { display: 'flex', alignItems: 'center', gap: '8px' });
+    const spinner = document.createElement('span');
+    Object.assign(spinner.style, {
+      width: '14px',
+      height: '14px',
+      flexShrink: '0',
+      borderRadius: '50%',
+      border: '2px solid #e6ebef',
+      borderTopColor: '#2ba55d',
+      animation: 'ai-assistant-selection-spin 0.75s linear infinite',
+    });
+    const text = document.createElement('span');
+    text.textContent = '正在翻译…';
+    Object.assign(text.style, { color: '#8a97a6', fontSize: '12px' });
+    body.append(spinner, text);
+  } else if (state.status === 'error') {
+    body.textContent = state.message || '翻译失败，请稍后重试';
+    body.style.color = '#d93025';
+  } else {
+    body.textContent = state.text || '翻译结果为空';
+  }
+
+  popup.append(header, body);
+  document.body.appendChild(popup);
+  selectionPopup = popup;
+  positionSelectionPopup(popup);
+
+  const onMouseDown = (event: MouseEvent) => {
+    if (selectionPopup && !selectionPopup.contains(event.target as Node)) closeSelectionPopup();
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') closeSelectionPopup();
+  };
+  document.addEventListener('mousedown', onMouseDown, true);
+  document.addEventListener('keydown', onKeyDown, true);
+  selectionPopupCleanup = () => {
+    document.removeEventListener('mousedown', onMouseDown, true);
+    document.removeEventListener('keydown', onKeyDown, true);
+  };
+}
+
 /** 在网页顶层监听设置页保存的自定义快捷键和控制动作，并交给后台或侧边栏处理。 */
 export default defineContentScript({
   matches: ['<all_urls>'],
@@ -282,6 +427,24 @@ export default defineContentScript({
 
     startShortcutListener(() => bindings);
 
+    document.addEventListener(
+      'contextmenu',
+      () => {
+        const selection = window.getSelection();
+        const text = selection?.toString().trim() ?? '';
+        if (!selection || !text || selection.rangeCount === 0) {
+          selectionAnchor = null;
+          return;
+        }
+        const rect = selection.getRangeAt(0).getBoundingClientRect();
+        selectionAnchor =
+          rect.width > 0 || rect.height > 0
+            ? { left: rect.left, top: rect.top, bottom: rect.bottom }
+            : null;
+      },
+      true,
+    );
+
     browser.runtime.onMessage.addListener((message: unknown) => {
       if (!message || typeof message !== 'object') return undefined;
       const type = (message as { type?: string }).type;
@@ -301,6 +464,19 @@ export default defineContentScript({
         } catch (error) {
           return Promise.resolve({ ok: false, error: (error as Error).message });
         }
+      }
+      if (type === 'selection-translate') {
+        const payload = message as {
+          status?: SelectionTranslateState['status'];
+          text?: string;
+          message?: string;
+        };
+        showSelectionTranslation({
+          status: payload.status ?? 'success',
+          text: payload.text,
+          message: payload.message,
+        });
+        return Promise.resolve({ ok: true });
       }
       if (type === 'browser-execute') {
         const step = (message as { step?: BrowserStep }).step;
