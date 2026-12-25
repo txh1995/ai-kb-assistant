@@ -55,6 +55,7 @@ from ai_kb_assistant.schemas import (
     SessionCreate,
     SessionUpdate,
     StopRequest,
+    TranslateBlocksRequest,
     TranslateRequest,
 )
 from ai_kb_assistant.schemas.settings import ApiTokenWrite, ProviderRead, SettingsWrite
@@ -509,6 +510,59 @@ class ModelListByProviderTestCase(unittest.TestCase):
             )
         self.assertEqual(context.exception.status_code, 404)
 
+    def test_provider_models_without_api_key_reports_reason(self) -> None:
+        save_settings(
+            self.session,
+            SettingsWrite(
+                general={
+                    "providers": [
+                        {
+                            "id": "cloud-1",
+                            "type": "official",
+                            "name": "DeepSeek",
+                            "baseUrl": "https://api.deepseek.com",
+                            "model": "deepseek-chat",
+                        }
+                    ]
+                },
+                model={
+                    "model": "deepseek-chat",
+                    "reasoningLevel": "",
+                    "configs": [{"id": "m1", "model": "deepseek-chat", "reasoningLevel": ""}],
+                },
+                shortcuts=[],
+            ),
+            PASSPHRASE,
+        )
+        with self.assertRaises(HTTPException) as context:
+            provider_models(
+                provider_id="cloud-1",
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertEqual(context.exception.status_code, 502)
+        self.assertIn("MODEL_LIST_UNAVAILABLE", str(context.exception.detail))
+        self.assertIn("API Key", str(context.exception.detail))
+
+    def test_provider_models_401_reports_invalid_key(self) -> None:
+        unauthorized = urllib.error.HTTPError(
+            "https://api.deepseek.com/models", 401, "Unauthorized", {}, None  # type: ignore[arg-type]
+        )
+        with (
+            patch(
+                "ai_kb_assistant.api.routers.chat._fetch_official_models",
+                side_effect=unauthorized,
+            ),
+            self.assertRaises(HTTPException) as context,
+        ):
+            provider_models(
+                provider_id="cloud-1",
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE, official_api_key="sk-test"),
+            )
+        self.assertEqual(context.exception.status_code, 502)
+        self.assertIn("API Key 无效或已过期", str(context.exception.detail))
+
 
 class ResetDefaultsTestCase(unittest.TestCase):
     def setUp(self) -> None:
@@ -938,6 +992,29 @@ class OcrAndTranslateTestCase(unittest.TestCase):
         self.assertEqual(headers["Authorization"], "Bearer sk-openai")
         self.assertEqual(payload["model"], "gpt-4o-mini")
 
+    def test_translate_blocks_preserves_order_and_count(self) -> None:
+        with patch.object(
+            tools_router, "_chat_with_fallback", return_value="0|你好\n1|世界\n2|欢迎"
+        ) as chat:
+            result = tools_router.translate_blocks(
+                TranslateBlocksRequest(blocks=["Hello", "World", "Welcome"]),
+                db=None,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertEqual(result.blocks, ["你好", "世界", "欢迎"])
+        self.assertIn("0|Hello", chat.call_args.args[1])
+
+    def test_translate_blocks_reports_count_mismatch(self) -> None:
+        with patch.object(tools_router, "_chat_with_fallback", return_value="0|你好"):
+            with self.assertRaises(HTTPException) as ctx:
+                tools_router.translate_blocks(
+                    TranslateBlocksRequest(blocks=["Hello", "World"]),
+                    db=None,
+                    config=ServerSettings(api_token=PASSPHRASE),
+                )
+        self.assertEqual(ctx.exception.status_code, 502)
+        self.assertIn("段落数量不一致", str(ctx.exception.detail))
+
 
 class ErrorResponseFormatTestCase(unittest.TestCase):
     def test_api_error_uses_standard_payload(self) -> None:
@@ -1090,26 +1167,49 @@ class ImageEnhanceTestCase(unittest.TestCase):
         self.session.close()
         self.engine.dispose()
 
-    def test_image_enhance_uses_default_prompt_and_returns_image(self) -> None:
+    @staticmethod
+    def _sample_png() -> bytes:
+        import io
+
+        from PIL import Image
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (10, 8), (120, 160, 200)).save(buffer, format="PNG")
+        return buffer.getvalue()
+
+    def test_image_enhance_uses_local_tools_and_returns_png(self) -> None:
         with (
-            patch.object(tools_router, "_load_image_bytes", return_value=(b"img", "image/png")),
+            patch.object(tools_router, "_load_image_bytes", return_value=(self._sample_png(), "image/png")),
             patch.object(
-                tools_router,
-                "_call_image_model",
-                return_value="data:image/png;base64,AAAA",
-            ) as caller,
+                tools_router, "_plan_enhancement", return_value={"scale": 2, "sharpen": True}
+            ) as planner,
         ):
             result = tools_router.image_enhance(
                 ImageEnhanceRequest(image="https://example.com/a.png"),
                 db=self.session,
                 config=ServerSettings(api_token=PASSPHRASE),
             )
-        self.assertEqual(result.image, "data:image/png;base64,AAAA")
-        self.assertIn("去除", result.prompt)
+        self.assertTrue(result.image.startswith("data:image/png;base64,"))
+        self.assertEqual((result.width, result.height, result.scale), (20, 16, 2))
         self.assertIn("分辨率", result.prompt)
         self.assertTrue(result.filename.startswith("ai-enhance-"))
-        self.assertEqual(caller.call_args.args[1], "sk-test")
-        self.assertEqual(caller.call_args.args[2], "gpt-image-1")
+        self.assertTrue(result.filename.endswith(".png"))
+        planner.assert_called_once()
+
+    def test_image_enhance_falls_back_to_default_plan_without_model(self) -> None:
+        with (
+            patch.object(tools_router, "_load_image_bytes", return_value=(self._sample_png(), "image/png")),
+            patch.object(
+                tools_router, "_chat_with_fallback", side_effect=RuntimeError("no model")
+            ),
+        ):
+            result = tools_router.image_enhance(
+                ImageEnhanceRequest(image="https://example.com/a.png"),
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertEqual((result.width, result.height, result.scale), (20, 16, 2))
+        self.assertTrue(result.image.startswith("data:image/png;base64,"))
 
 
 if __name__ == "__main__":

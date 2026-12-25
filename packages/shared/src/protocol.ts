@@ -262,6 +262,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tools/translate-blocks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Translate Blocks
+         * @description 按段批量翻译页面正文，返回与输入顺序和数量一致的结果。
+         */
+        post: operations["translate_blocks_tools_translate_blocks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tools/prompt": {
         parameters: {
             query?: never;
@@ -290,7 +310,7 @@ export interface paths {
         put?: never;
         /**
          * Image Enhance
-         * @description 根据默认提示词提升图片分辨率并去除水印，返回修复后的图片。
+         * @description 模型分析图片并制定参数，本地工具放大分辨率、锐化并输出 PNG。
          */
         post: operations["image_enhance_tools_image_enhance_post"];
         delete?: never;
@@ -559,6 +579,21 @@ export interface components {
             prompt: string;
             /** Filename */
             filename: string;
+            /**
+             * Scale
+             * @default 2
+             */
+            scale: number;
+            /**
+             * Width
+             * @default 0
+             */
+            width: number;
+            /**
+             * Height
+             * @default 0
+             */
+            height: number;
         };
         /** MessageRead */
         MessageRead: {
@@ -806,6 +841,25 @@ export interface components {
          * @enum {string}
          */
         Theme: "light" | "dark";
+        /** TranslateBlocksRequest */
+        TranslateBlocksRequest: {
+            /**
+             * Blocks
+             * @description 按页面顺序提取的原文段落
+             */
+            blocks: string[];
+            /**
+             * Target Lang
+             * @description 目标语言
+             * @default 简体中文
+             */
+            target_lang: string;
+        };
+        /** TranslateBlocksResponse */
+        TranslateBlocksResponse: {
+            /** Blocks */
+            blocks: string[];
+        };
         /** TranslateRequest */
         TranslateRequest: {
             /**
@@ -1476,6 +1530,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TranslateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    translate_blocks_tools_translate_blocks_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TranslateBlocksRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranslateBlocksResponse"];
                 };
             };
             /** @description Validation Error */

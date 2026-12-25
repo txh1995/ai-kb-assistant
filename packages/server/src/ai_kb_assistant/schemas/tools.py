@@ -30,6 +30,15 @@ class TranslateResponse(BaseModel):
     source_text: str | None = None
 
 
+class TranslateBlocksRequest(BaseModel):
+    blocks: list[str] = Field(min_length=1, max_length=80, description="按页面顺序提取的原文段落")
+    target_lang: str = Field(default="简体中文", min_length=1, description="目标语言")
+
+
+class TranslateBlocksResponse(BaseModel):
+    blocks: list[str]
+
+
 class PromptRequest(BaseModel):
     image: str | None = Field(default=None, description="PNG 图片的 base64 data URL")
     text: str | None = Field(default=None, description="用于生成提示词的纯文本")
@@ -50,3 +59,6 @@ class ImageEnhanceResponse(BaseModel):
     image: str
     prompt: str
     filename: str
+    scale: int = 2
+    width: int = 0
+    height: int = 0

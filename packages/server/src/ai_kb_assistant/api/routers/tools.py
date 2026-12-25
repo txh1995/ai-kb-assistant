@@ -3,10 +3,10 @@
 import base64
 import json
 import mimetypes
+import re
 import time
 import urllib.error
 import urllib.request
-import uuid
 from collections.abc import Sequence
 from typing import Any
 
@@ -15,6 +15,7 @@ from sqlmodel import Session as DBSession
 
 from ...config import Settings as AppSettings
 from ...config import get_settings
+from ...core.image_tools import enhance_image, inspect_image, parse_enhance_plan
 from ...core.llm import chat_endpoint, resolve_official_provider
 from ...core.ocr import extract_text
 from ...core.settings import load_settings
@@ -27,6 +28,8 @@ from ...schemas import (
     OcrResponse,
     PromptRequest,
     PromptResponse,
+    TranslateBlocksRequest,
+    TranslateBlocksResponse,
     TranslateRequest,
     TranslateResponse,
 )
@@ -73,6 +76,11 @@ def _chat_completion(
 TRANSLATE_SYSTEM = (
     "你是专业翻译助手。请把用户提供的文本准确、通顺地翻译成{target_lang}，"
     "只输出译文，不要添加解释、注释或原文。"
+)
+TRANSLATE_BLOCKS_SYSTEM = (
+    "你是专业翻译助手。用户会提供一组按行编号的原文，格式为「序号|原文」。"
+    "请把每一条准确、通顺地翻译成{target_lang}，并严格按相同序号逐行输出「序号|译文」。"
+    "输出行数与序号必须与输入完全一致，不要添加解释、注释或多余空行。"
 )
 PROMPT_SYSTEM = (
     "你是专业的 AI 提示词工程师。请根据用户提供的截图文字内容，提炼核心需求，"
@@ -215,6 +223,61 @@ def translate(
     return TranslateResponse(text=translated, source_text=source)
 
 
+def _parse_numbered_translations(output: str, expected: int) -> list[str] | None:
+    """把「序号|译文」格式解析为与原文等长的列表。"""
+    mapping: dict[int, str] = {}
+    for line in output.splitlines():
+        match = re.match(r"^\s*(\d+)\s*[|｜.、:：]\s*(.*)$", line.strip())
+        if not match:
+            continue
+        index = int(match.group(1))
+        if 0 <= index < expected:
+            mapping[index] = match.group(2).strip()
+    if len(mapping) == expected:
+        return [mapping[index] for index in range(expected)]
+    return None
+
+
+@router.post("/translate-blocks", response_model=TranslateBlocksResponse)
+def translate_blocks(
+    payload: TranslateBlocksRequest,
+    db: DBSession | None = Depends(get_session),
+    config: AppSettings | None = Depends(get_settings),
+) -> TranslateBlocksResponse:
+    """按段批量翻译页面正文，返回与输入顺序和数量一致的结果。"""
+    providers, cfg = _official_context(db, config)
+    numbered = "\n".join(f"{index}|{text}" for index, text in enumerate(payload.blocks))
+    try:
+        output = _chat_with_fallback(
+            TRANSLATE_BLOCKS_SYSTEM.format(target_lang=payload.target_lang),
+            numbered,
+            "翻译",
+            providers,
+            cfg,
+        )
+    except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
+        raise api_error(
+            status.HTTP_502_BAD_GATEWAY,
+            "TRANSLATE_UNAVAILABLE",
+            "没有可用的翻译模型：本地模型服务未启动或未配置官方模型接入",
+            str(exc),
+        ) from exc
+
+    parsed = _parse_numbered_translations(output, len(payload.blocks))
+    if parsed is None:
+        lines = [line.strip() for line in output.splitlines() if line.strip()]
+        if len(lines) == len(payload.blocks):
+            parsed = [re.sub(r"^\s*\d+\s*[|｜.、:：]\s*", "", line) for line in lines]
+    if parsed is None:
+        raise api_error(
+            status.HTTP_502_BAD_GATEWAY,
+            "TRANSLATE_UNAVAILABLE",
+            "翻译结果与原文段落数量不一致，请重试",
+            output[:200],
+        )
+    return TranslateBlocksResponse(blocks=parsed)
+
+
 @router.post("/prompt", response_model=PromptResponse)
 def prompt(
     payload: PromptRequest,
@@ -237,11 +300,14 @@ def prompt(
 
 
 DEFAULT_ENHANCE_PROMPT = (
-    "请对这张图片进行高清修复：大幅提升分辨率与画面清晰度，保持主体、构图和配色不变，"
-    "自然去除画面中的水印、logo 和多余文字，输出高质量图片。"
+    "请提升这张图片的分辨率与画面清晰度，保持主体、构图和配色不变，以 PNG 格式输出。"
+)
+ENHANCE_PLAN_SYSTEM = (
+    "你是图像处理规划助手。你会收到图片元信息与用户需求，请只输出一个 JSON 对象，"
+    '决定本地工具参数：{"scale": 2或3或4, "sharpen": true或false, "reason": "简短中文说明"}。'
+    "默认放大 2 倍，不要输出 JSON 之外的文字。"
 )
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
-IMAGE_ENHANCE_TIMEOUT = 180
 
 
 def _load_image_bytes(image: str) -> tuple[bytes, str]:
@@ -271,71 +337,24 @@ def _load_image_bytes(image: str) -> tuple[bytes, str]:
     raise ValueError("不支持的图片地址，请使用页面图片链接或 data URL")
 
 
-def _encode_multipart(fields: list[tuple[str, str]], file_field: tuple[str, str, str, bytes]) -> tuple[bytes, str]:
-    boundary = f"----aiassistant{uuid.uuid4().hex}"
-    chunks: list[bytes] = []
-    for name, value in fields:
-        chunks.append(
-            (
-                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'
-                f"{value}\r\n"
-            ).encode("utf-8")
-        )
-    name, filename, mime, data = file_field
-    chunks.append(
-        (
-            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; '
-            f'filename="{filename}"\r\nContent-Type: {mime}\r\n\r\n'
-        ).encode("utf-8")
-        + data
-        + b"\r\n"
-    )
-    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
-    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
-
-
-def _call_image_model(
-    base_url: str,
-    api_key: str,
-    model: str,
+def _plan_enhancement(
+    info: dict[str, object],
     prompt: str,
-    image_bytes: bytes,
-    mime: str,
-) -> str:
-    """调用 OpenAI 兼容的图片编辑接口（/images/edits），返回图片 data URL 或 URL。"""
-    extension = "png" if "png" in mime else "jpg"
-    body, content_type = _encode_multipart(
-        [
-            ("model", model),
-            ("prompt", prompt),
-            ("response_format", "b64_json"),
-        ],
-        ("image", f"image.{extension}", mime, image_bytes),
-    )
-    request = urllib.request.Request(
-        f"{base_url.rstrip('/')}/images/edits",
-        data=body,
-        headers={
-            "Content-Type": content_type,
-            "Authorization": f"Bearer {api_key}",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(request, timeout=IMAGE_ENHANCE_TIMEOUT) as response:
-        payload = json.loads(response.read().decode("utf-8"))
-    items = payload.get("data")
-    if not isinstance(items, list) or not items:
-        raise RuntimeError("图片修复模型未返回图片结果")
-    first = items[0]
-    if not isinstance(first, dict):
-        raise RuntimeError("图片修复模型返回格式不正确")
-    b64 = first.get("b64_json")
-    if isinstance(b64, str) and b64:
-        return f"data:{mime};base64,{b64}"
-    url = first.get("url")
-    if isinstance(url, str) and url:
-        return url
-    raise RuntimeError("图片修复模型返回结果缺少图片内容")
+    providers: Sequence[ProviderRead] | None,
+    config: AppSettings | None,
+) -> dict[str, object]:
+    """模型读取图片信息并制定工具参数；模型不可用时回退默认参数。"""
+    try:
+        output = _chat_with_fallback(
+            ENHANCE_PLAN_SYSTEM,
+            json.dumps({"image": info, "request": prompt}, ensure_ascii=False),
+            "图片修复规划",
+            providers,
+            config,
+        )
+    except Exception:  # noqa: BLE001 - 模型不可用时仍可用默认本地工具处理
+        return parse_enhance_plan("")
+    return parse_enhance_plan(output)
 
 
 @router.post("/image-enhance", response_model=ImageEnhanceResponse)
@@ -344,64 +363,47 @@ def image_enhance(
     db: DBSession = Depends(get_session),
     config: AppSettings = Depends(get_settings),
 ) -> ImageEnhanceResponse:
-    """根据默认提示词提升图片分辨率并去除水印，返回修复后的图片。"""
-    settings = load_settings(db, config.api_token)
-    providers = settings.general.providers
-    chosen = None
-    if payload.model:
-        chosen = next((item for item in providers if item.model == payload.model), None)
-    if chosen is None:
-        chosen = next(
-            (
-                item
-                for item in providers
-                if item.type == "official" and item.baseUrl and (item.apiKey or config.official_api_key)
-            ),
-            None,
-        )
-    if chosen is None:
-        raise api_error(
-            status.HTTP_502_BAD_GATEWAY,
-            "IMAGE_ENHANCE_UNAVAILABLE",
-            "未配置可用的图片修复模型，请在设置页配置支持图片编辑的官方 API 接入",
-        )
-    api_key = chosen.apiKey or (config.official_api_key if chosen.type == "official" else "")
-    model = payload.model or chosen.model or "gpt-image-1"
-    prompt = (payload.prompt or "").strip() or DEFAULT_ENHANCE_PROMPT
+    """模型分析图片并制定参数，本地工具放大分辨率、锐化并输出 PNG。"""
+    providers, cfg = _official_context(db, config)
     try:
-        image_bytes, mime = _load_image_bytes(payload.image)
+        image_bytes, _mime = _load_image_bytes(payload.image)
     except (ValueError, OSError, urllib.error.URLError) as exc:
         raise api_error(
             status.HTTP_400_BAD_REQUEST,
             "IMAGE_FETCH_FAILED",
             f"获取页面图片失败：{exc}",
         ) from exc
+
     try:
-        enhanced = _call_image_model(
-            chosen.baseUrl, api_key, model, prompt, image_bytes, mime
+        info = inspect_image(image_bytes)
+        plan = _plan_enhancement(
+            info, (payload.prompt or "").strip() or DEFAULT_ENHANCE_PROMPT, providers, cfg
         )
-    except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            detail = exc.read().decode("utf-8", errors="replace")[:200]
-        except Exception:  # noqa: BLE001
-            detail = ""
+        enhanced, width, height = enhance_image(
+            image_bytes,
+            scale=int(plan["scale"]),
+            sharpen=bool(plan["sharpen"]),
+        )
+    except ValueError as exc:
         raise api_error(
-            status.HTTP_502_BAD_GATEWAY,
-            "IMAGE_ENHANCE_UNAVAILABLE",
-            "图片修复模型调用失败，请确认接入支持图片编辑且模型可用"
-            + (f"（HTTP {exc.code}）" if exc.code else ""),
-            detail or str(exc),
-        ) from exc
-    except (urllib.error.URLError, OSError, ValueError, RuntimeError) as exc:
-        raise api_error(
-            status.HTTP_502_BAD_GATEWAY,
-            "IMAGE_ENHANCE_UNAVAILABLE",
-            "图片修复模型调用失败，请确认模型服务可用后重试",
+            status.HTTP_400_BAD_REQUEST,
+            "IMAGE_ENHANCE_FAILED",
             str(exc),
         ) from exc
+    except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
+        raise api_error(
+            status.HTTP_502_BAD_GATEWAY,
+            "IMAGE_ENHANCE_FAILED",
+            "图片高清修复失败，请稍后重试",
+            str(exc),
+        ) from exc
+
+    data_url = f"data:image/png;base64,{base64.b64encode(enhanced).decode('ascii')}"
     return ImageEnhanceResponse(
-        image=enhanced,
-        prompt=prompt,
+        image=data_url,
+        prompt=DEFAULT_ENHANCE_PROMPT,
         filename=f"ai-enhance-{int(time.time())}.png",
+        scale=int(plan["scale"]),
+        width=width,
+        height=height,
     )

@@ -34,6 +34,7 @@ export type RuntimeRequest =
   | { kind: 'captureCancel'; mode: CaptureMode }
   | { kind: 'captureResult'; mode: CaptureMode; image: string }
   | { kind: 'imageEnhanceRequest'; imageUrl: string }
+  | { kind: 'translatePageInline' }
   | {
       kind: 'shortcut';
       action:
@@ -68,7 +69,10 @@ class MessagingError extends Error {
 const MESSAGE_TIMEOUT_MS = 15000;
 
 /** 普通请求-响应调用（background 转发 API），统一拆包并把错误转成 MessagingError。 */
-export async function callBackground<T = unknown>(req: RuntimeRequest): Promise<T> {
+export async function callBackground<T = unknown>(
+  req: RuntimeRequest,
+  timeoutMs = MESSAGE_TIMEOUT_MS,
+): Promise<T> {
   let resp: RuntimeResponse<T>;
   let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -79,7 +83,7 @@ export async function callBackground<T = unknown>(req: RuntimeRequest): Promise<
         timer = setTimeout(() => {
           timedOut = true;
           reject(new Error('background message timeout'));
-        }, MESSAGE_TIMEOUT_MS);
+        }, timeoutMs);
       }),
     ]);
   } catch {

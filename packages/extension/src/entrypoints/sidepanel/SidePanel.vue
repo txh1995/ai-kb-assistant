@@ -13,7 +13,6 @@ import { startShortcutListener, type ShortcutBinding } from '../../lib/shortcut-
 import { callBackground, streamChat, type CaptureMode } from '../../lib/messaging';
 import {
   executeBrowserStep,
-  getActivePageText,
   snapshotActiveTab,
   startImagePicker,
   type BrowserStep,
@@ -249,7 +248,7 @@ function consumeBrowserModeRequest(timestamp: number | null | undefined) {
   void clearBrowserModeRequest();
 }
 
-/** 翻译整页：读取当前页面正文并调用本地翻译接口，结果复用结果面板展示。 */
+/** 翻译整页：按段提取正文，翻译后直接插入对应原文下方。 */
 async function translatePage() {
   if (captureProcessing.value) return;
   captureResult.value = null;
@@ -258,14 +257,14 @@ async function translatePage() {
   captureMode.value = 'translate';
   setCaptureProcessing(true);
   try {
-    const page = await getActivePageText();
-    if (!page.text) throw new Error('当前页面没有可翻译的文本');
-    const result = await api.translateText(page.text);
+    const result = await callBackground<{ count: number }>(
+      { kind: 'translatePageInline' },
+      120000,
+    );
     captureResult.value = {
       mode: 'translate',
       origin: 'page',
-      text: result.text || '翻译结果为空',
-      sourceText: page.text,
+      text: `已在页面中插入 ${result.count} 段译文，可点击右下角「关闭整页译文」清除`,
       updatedAt: Date.now(),
     };
   } catch (e) {

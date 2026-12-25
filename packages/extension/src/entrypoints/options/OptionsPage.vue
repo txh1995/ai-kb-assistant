@@ -77,6 +77,7 @@ interface AvailableModel {
   providerName?: string;
 }
 const availableModels = ref<AvailableModel[]>([]);
+const providerModelsError = ref('');
 const customModelEditor = ref<string | null>(null);
 const customModelDraft = ref('');
 const customModelInput = ref<HTMLInputElement | null>(null);
@@ -94,12 +95,27 @@ async function refreshProviderModels(providerId: string) {
   if (!providerId) return;
   try {
     const models = await api.providerModels(providerId);
+    const provider = settings.value?.general.providers.find((item) => item.id === providerId);
+    const fallback: AvailableModel[] = provider?.model
+      ? [
+          {
+            id: provider.model,
+            name: provider.model,
+            reasoning: false,
+            providerId,
+            providerName: provider.name,
+          },
+        ]
+      : [];
+    const seen = new Set(models.map((item) => item.id));
+    const merged = [...models, ...fallback.filter((item) => !seen.has(item.id))];
     availableModels.value = [
       ...availableModels.value.filter((item) => item.providerId !== providerId),
-      ...models,
+      ...merged,
     ];
-  } catch {
-    // 后端不可用时沿用已加载的目录
+    providerModelsError.value = '';
+  } catch (e) {
+    providerModelsError.value = (e as Error).message || '获取厂商模型列表失败，请检查 API 接入配置';
   }
 }
 
@@ -318,20 +334,27 @@ function toggleProviderSelect(id: string) {
 
 /** 切换提供方：清空旧密钥、填入该提供方正确的调用地址，并立即持久化到后端。 */
 async function pickProviderPreset(provider: ProviderConfig, preset: ProviderPreset) {
+  const sameProvider =
+    provider.name === preset.name &&
+    provider.type === preset.type &&
+    provider.baseUrl === preset.baseUrl;
   provider.name = preset.name;
   provider.type = preset.type;
   provider.baseUrl = preset.baseUrl;
   provider.model = preset.model;
-  provider.apiKey = '';
-  provider.apiKeyMasked = '';
+  if (!sameProvider) {
+    provider.apiKey = '';
+    provider.apiKeyMasked = '';
+    showKey.value = false;
+  }
   selectedProviderId.value = provider.id;
-  showKey.value = false;
   openProviderSelect.value = null;
   saveError.value = '';
   if (!settings.value) return;
   try {
     await saveSettings(settings.value);
     await refreshSettings();
+    await refreshProviderModels(provider.id);
     saved.value = true;
     setTimeout(() => (saved.value = false), 1500);
   } catch (e) {
@@ -1111,7 +1134,21 @@ const shortcutLabels: Record<string, string> = {
                         <span>自定义模型</span>
                       </button>
                     </template>
-                    <div v-else class="select-menu-empty">请先选择提供商</div>
+                    <div
+                      v-if="providerModelsError && configProviderId(config)"
+                      class="select-menu-hint"
+                    >
+                      <span>{{ providerModelsError }}</span>
+                      <button
+                        type="button"
+                        @click.stop="void refreshProviderModels(configProviderId(config))"
+                      >
+                        重试
+                      </button>
+                    </div>
+                    <div v-else-if="!configProviderId(config)" class="select-menu-empty">
+                      请先选择提供商
+                    </div>
                   </div>
                 </div>
               </div>
@@ -2033,6 +2070,27 @@ button.model-value {
   color: var(--color-muted);
   font-size: var(--fs-small);
   text-align: left;
+}
+.select-menu-hint {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-danger);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}
+.select-menu-hint button {
+  flex: none;
+  padding: 0;
+  background: none;
+  border: none;
+  color: inherit;
+  font-size: inherit;
+  cursor: pointer;
+  text-decoration: underline;
 }
 .provider-menu {
   min-width: 190px;

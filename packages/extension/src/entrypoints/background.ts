@@ -81,10 +81,9 @@ export default defineBackground(() => {
     });
   }
 
-  async function sendToTabWithInject(tabId: number, message: unknown): Promise<void> {
+  async function sendToTabWithInject<T = unknown>(tabId: number, message: unknown): Promise<T | undefined> {
     try {
-      await browser.tabs.sendMessage(tabId, message);
-      return;
+      return (await browser.tabs.sendMessage(tabId, message)) as T;
     } catch {
       // 扩展更新后旧标签页可能尚未注入内容脚本，补注入后重试一次
       try {
@@ -92,9 +91,9 @@ export default defineBackground(() => {
           target: { tabId },
           files: ['/content-scripts/content.js'],
         });
-        await browser.tabs.sendMessage(tabId, message);
+        return (await browser.tabs.sendMessage(tabId, message)) as T;
       } catch {
-        // 页面不可注入或已关闭时忽略提示
+        return undefined;
       }
     }
   }
@@ -276,38 +275,16 @@ export default defineBackground(() => {
     if (tab?.id == null) {
       return { ok: false, error: { code: 'NO_TAB', message: '无活动标签页' } };
     }
-
-    try {
-      // 清理可能残留的旧框选，再注入脚本
-      void browser.tabs.sendMessage(tab.id, { type: 'cancel-capture' }).catch(() => undefined);
-      const injection = {
-        target: { tabId: tab.id },
-        files: ['capture.js'],
-      } as unknown as Parameters<typeof browser.scripting.executeScript>[0];
-      await browser.scripting.executeScript(injection);
-    } catch {
-      await saveCaptureResult({
-        mode,
-        text: '',
-        error: '无法在当前页面启动截图，请刷新页面后重试',
-      });
-      return {
-        ok: false,
-        error: {
-          code: 'CAPTURE_UNAVAILABLE',
-          message: '无法在当前页面启动截图，请刷新页面后重试',
-        },
-      };
+    if (!/^https?:\/\//i.test(tab.url ?? '')) {
+      const message = '当前页面不支持截图，请切换到普通网页后重试';
+      await saveCaptureResult({ mode, text: '', error: message });
+      return { ok: false, error: { code: 'CAPTURE_UNAVAILABLE', message } };
     }
 
+    // capture.ts 已作为内容脚本随页面自动注入，无需再动态 executeScript。
     await saveCaptureResult({ mode, text: '', capturing: true });
-    void browser.tabs.sendMessage(tab.id, { type: 'start-capture', mode }).catch(async () => {
-      await saveCaptureResult({
-        mode,
-        text: '',
-        error: '无法启动区域框选，请刷新页面后重试',
-      });
-    });
+    void browser.tabs.sendMessage(tab.id, { type: 'cancel-capture' }).catch(() => undefined);
+    void sendToTabWithInject(tab.id, { type: 'start-capture', mode });
 
     return { ok: true, data: { started: true } };
   }
@@ -411,6 +388,55 @@ export default defineBackground(() => {
           };
         }
         return { ok: true, data: { filename } };
+      })();
+    }
+
+    if (msg.kind === 'translatePageInline') {
+      return (async (): Promise<RuntimeResponse> => {
+        const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+        if (tab?.id == null || !/^https?:\/\//i.test(tab.url ?? '')) {
+          return {
+            ok: false,
+            error: {
+              code: 'CAPTURE_UNAVAILABLE',
+              message: '当前页面不支持整页翻译，请切换到普通网页后重试',
+            },
+          };
+        }
+        try {
+          const collected = (await sendToTabWithInject(tab.id, {
+            type: 'page-translate-collect',
+          })) as { ok?: boolean; blocks?: string[]; error?: string };
+          if (!collected?.ok || !collected.blocks?.length) {
+            return {
+              ok: false,
+              error: {
+                code: 'EMPTY_INPUT',
+                message: collected?.error || '当前页面没有可翻译的文本',
+              },
+            };
+          }
+          const result = (await request('POST', '/tools/translate-blocks', {
+            blocks: collected.blocks,
+          }, 120000)) as { blocks: string[] };
+          await browser.tabs.sendMessage(tab.id, {
+            type: 'page-translate-apply',
+            translations: result.blocks,
+          });
+          return { ok: true, data: { count: result.blocks.length } };
+        } catch (e) {
+          const apiError: ApiError =
+            e instanceof HttpError
+              ? e.apiError
+              : ((e as { apiError?: ApiError }).apiError ?? {
+                  code: 'TRANSLATE_UNAVAILABLE',
+                  message: (e as Error).message,
+                });
+          return {
+            ok: false,
+            error: { ...apiError, message: localizeApiError(apiError) },
+          };
+        }
       })();
     }
 

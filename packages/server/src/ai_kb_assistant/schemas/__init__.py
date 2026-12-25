@@ -33,6 +33,8 @@ from .tools import (
     OcrResponse,
     PromptRequest,
     PromptResponse,
+    TranslateBlocksRequest,
+    TranslateBlocksResponse,
     TranslateRequest,
     TranslateResponse,
 )
@@ -70,6 +72,8 @@ __all__ = [
     "SettingsWrite",
     "ShortcutBindingRead",
     "StopRequest",
+    "TranslateBlocksRequest",
+    "TranslateBlocksResponse",
     "TranslateRequest",
     "TranslateResponse",
 ]

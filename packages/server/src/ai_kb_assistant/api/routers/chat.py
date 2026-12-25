@@ -77,16 +77,47 @@ def _fetch_official_models(api_key: str, base_url: str) -> list[ModelRead]:
     return result
 
 
-def _discover_provider_models(provider, fallback_key: str | None) -> list[ModelRead]:
+def _discover_provider_models(
+    provider,
+    fallback_key: str | None,
+    *,
+    strict: bool = False,
+) -> list[ModelRead]:
     """直接请求当前厂商的模型列表接口，只返回厂商已发布/已安装的模型。"""
+    if not provider.baseUrl.strip():
+        if strict:
+            raise api_error(502, "MODEL_LIST_UNAVAILABLE", "请先配置该厂商的 API 地址")
+        return []
+    found: list[ModelRead] = []
     try:
         if provider.type == "local":
             found = _fetch_ollama_models(provider.baseUrl)
         else:
             api_key = provider.apiKey or fallback_key
-            found = _fetch_official_models(api_key, provider.baseUrl) if api_key else []
-    except (OSError, ValueError):
-        return []
+            if not api_key:
+                if strict:
+                    raise api_error(
+                        502,
+                        "MODEL_LIST_UNAVAILABLE",
+                        "请先填写该厂商的 API Key 并保存，再查询模型列表",
+                    )
+                return []
+            found = _fetch_official_models(api_key, provider.baseUrl)
+    except urllib.error.HTTPError as exc:
+        if strict:
+            reason = (
+                "API Key 无效或已过期，请在「API 接入」中重新填写并保存"
+                if exc.code in (401, 403)
+                else f"厂商接口返回 HTTP {exc.code}，请检查 API 地址与密钥"
+            )
+            raise api_error(502, "MODEL_LIST_UNAVAILABLE", reason) from exc
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise api_error(
+                502,
+                "MODEL_LIST_UNAVAILABLE",
+                "无法连接厂商模型列表接口，请检查网络或 API 地址",
+            ) from exc
     return [
         item.model_copy(
             update={"providerId": provider.id, "providerName": provider.name}
@@ -106,7 +137,7 @@ def provider_models(
     provider = next((item for item in settings.general.providers if item.id == provider_id), None)
     if provider is None:
         raise api_error(404, "PROVIDER_NOT_FOUND", "指定的模型提供商不存在")
-    return _discover_provider_models(provider, config.official_api_key)
+    return _discover_provider_models(provider, config.official_api_key, strict=True)
 
 
 @router.get("/models", response_model=list[ModelRead])

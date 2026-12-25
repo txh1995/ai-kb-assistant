@@ -91,6 +91,79 @@ function collectPageText(): string {
     .slice(0, 6000);
 }
 
+const PAGE_TRANSLATION_ATTR = 'data-ai-page-translation';
+const TRANSLATE_BLOCK_SELECTOR = 'h1,h2,h3,h4,h5,h6,p,li,blockquote,figcaption,td,th,dt,dd';
+let pageTranslateBlocks: HTMLElement[] = [];
+
+function clearPageTranslations(): void {
+  document.querySelectorAll(`[${PAGE_TRANSLATION_ATTR}]`).forEach((node) => node.remove());
+  pageTranslateBlocks = [];
+}
+
+/** 提取页面上可见的正文段落，供逐段翻译后插回对应文字下方。 */
+function collectTranslateBlocks(): string[] {
+  clearPageTranslations();
+  const candidates = Array.from(document.querySelectorAll(TRANSLATE_BLOCK_SELECTOR)) as HTMLElement[];
+  const blocks: { el: HTMLElement; text: string }[] = [];
+  const seen = new Set<string>();
+  let total = 0;
+  for (const el of candidates) {
+    if (blocks.length >= 60 || total >= 6000) break;
+    if (!isVisible(el) || el.querySelector(TRANSLATE_BLOCK_SELECTOR)) continue;
+    const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (text.length < 2 || text.length > 800 || seen.has(text)) continue;
+    seen.add(text);
+    blocks.push({ el, text });
+    total += text.length;
+  }
+  pageTranslateBlocks = blocks.map((item) => item.el);
+  return blocks.map((item) => item.text);
+}
+
+function applyPageTranslations(translations: string[]): void {
+  const count = Math.min(translations.length, pageTranslateBlocks.length);
+  for (let index = 0; index < count; index++) {
+    const text = translations[index]?.trim();
+    if (!text) continue;
+    const node = document.createElement('div');
+    node.setAttribute(PAGE_TRANSLATION_ATTR, 'true');
+    Object.assign(node.style, {
+      margin: '4px 0 10px',
+      padding: '6px 10px',
+      borderLeft: '3px solid #2ba55d',
+      background: 'rgba(43, 165, 93, 0.06)',
+      color: '#000000',
+      fontSize: '0.92em',
+      lineHeight: '1.6',
+      whiteSpace: 'pre-wrap',
+      wordBreak: 'break-word',
+    });
+    node.textContent = text;
+    pageTranslateBlocks[index].insertAdjacentElement('afterend', node);
+  }
+  if (!count) return;
+  const closeButton = document.createElement('button');
+  closeButton.setAttribute(PAGE_TRANSLATION_ATTR, 'true');
+  closeButton.type = 'button';
+  closeButton.textContent = '关闭整页译文';
+  Object.assign(closeButton.style, {
+    position: 'fixed',
+    right: '16px',
+    bottom: '16px',
+    zIndex: '2147483646',
+    padding: '6px 12px',
+    borderRadius: '6px',
+    border: '1px solid #e6ebef',
+    background: '#ffffff',
+    color: '#000000',
+    font: '12px/1.4 sans-serif',
+    boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
+    cursor: 'pointer',
+  });
+  closeButton.addEventListener('click', clearPageTranslations);
+  document.body.appendChild(closeButton);
+}
+
 function collectSnapshot(): BrowserPageSnapshot {
   document.querySelectorAll(`[${AGENT_ATTR}]`).forEach((el) => el.removeAttribute(AGENT_ATTR));
   const elements: BrowserElementInfo[] = [];
@@ -265,6 +338,7 @@ interface PagePopupOptions {
   text?: string;
   anchor?: PopupAnchor | null;
   autoCloseMs?: number;
+  textColor?: string;
 }
 
 let selectionAnchor: PopupAnchor | null = null;
@@ -394,7 +468,7 @@ function showPagePopup(options: PagePopupOptions): void {
     body.style.color = '#d93025';
   } else {
     body.textContent = options.text || '已完成';
-    body.style.color = '#2ba55d';
+    body.style.color = options.textColor ?? '#2ba55d';
   }
 
   popup.append(header, body);
@@ -434,6 +508,7 @@ function showSelectionTranslation(state: {
           ? state.message || '翻译失败，请稍后重试'
           : state.text || '翻译结果为空',
     anchor: selectionAnchor,
+    textColor: state.status === 'success' ? '#000000' : undefined,
   });
 }
 
@@ -550,7 +625,7 @@ async function startImageEnhance(imageUrl: string, anchor: PopupAnchor | null): 
   showPagePopup({
     title: '图片高清修复',
     status: 'loading',
-    text: '正在提升分辨率并去除水印…',
+    text: '正在提升分辨率并优化清晰度…',
     anchor,
   });
   try {
@@ -679,6 +754,18 @@ export default defineContentScript({
           text: payload.text,
           message: payload.message,
         });
+        return Promise.resolve({ ok: true });
+      }
+      if (type === 'page-translate-collect') {
+        try {
+          return Promise.resolve({ ok: true, blocks: collectTranslateBlocks() });
+        } catch (error) {
+          return Promise.resolve({ ok: false, error: (error as Error).message });
+        }
+      }
+      if (type === 'page-translate-apply') {
+        const translations = (message as { translations?: string[] }).translations ?? [];
+        applyPageTranslations(translations);
         return Promise.resolve({ ok: true });
       }
       if (type === 'browser-execute') {
