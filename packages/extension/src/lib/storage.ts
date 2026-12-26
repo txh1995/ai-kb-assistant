@@ -255,10 +255,6 @@ export async function saveSettings(settings: Settings): Promise<Settings> {
   await browser.storage.local.set({ [TOKEN_KEY]: token });
   const merged = mergeSettings(remote, token);
   await writeCache(merged);
-  settings.general.providers.forEach((provider) => {
-    delete provider.apiKey;
-  });
-  settings.apiToken = token;
   return merged;
 }
 

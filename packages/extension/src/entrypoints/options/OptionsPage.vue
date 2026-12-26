@@ -473,7 +473,7 @@ async function persistCurrentSettings() {
   if (!settings.value) return;
   saveError.value = '';
   try {
-    await saveSettings(settings.value);
+    settings.value = await saveSettings(settings.value);
     saved.value = true;
     setTimeout(() => (saved.value = false), 1500);
   } catch (e) {
@@ -511,7 +511,7 @@ function cancelCustomModel() {
 async function persistCustomModels() {
   if (!settings.value) return;
   try {
-    await saveSettings(settings.value);
+    settings.value = await saveSettings(settings.value);
     await loadAvailableModels();
   } catch (e) {
     saveError.value = (e as Error).message;

@@ -1116,6 +1116,73 @@ class SessionAndChatTestCase(unittest.TestCase):
         self.assertIn({"type": "deepseek_read_url"}, payload["tools"])
         self.assertEqual(payload["thinking"], {"type": "disabled"})
 
+    def test_native_search_400_falls_back_to_local_search(self) -> None:
+        from ai_kb_assistant.core.search import SearchResult
+
+        save_settings(
+            self.session,
+            SettingsWrite(
+                general={
+                    "providers": [
+                        {
+                            "id": "p-deepseek",
+                            "type": "official",
+                            "name": "DeepSeek",
+                            "baseUrl": "https://api.deepseek.com",
+                            "model": "deepseek-flash",
+                            "apiKey": "sk-test",
+                        }
+                    ]
+                },
+                model={
+                    "model": "deepseek-flash",
+                    "reasoningLevel": "",
+                    "configs": [{"id": "m1", "model": "deepseek-flash", "reasoningLevel": ""}],
+                },
+                shortcuts=[],
+            ),
+            PASSPHRASE,
+        )
+        error = urllib.error.HTTPError(
+            "https://api.deepseek.com/chat/completions", 400, "bad request", {}, None
+        )
+        calls: list[dict] = []
+
+        def fake_stream(url: str, headers: dict, payload: dict, anthropic: bool = False):
+            calls.append(payload)
+            if len(calls) == 1:
+                raise error
+            return iter([("回退回答", "", None)])
+
+        with (
+            patch.object(chat_router, "engine", self.engine),
+            patch.object(
+                chat_router,
+                "search_web",
+                return_value=[
+                    SearchResult(title="本地结果", url="https://example.com/r", snippet="摘要")
+                ],
+            ) as local_search,
+            patch.object(chat_router, "_iter_upstream", side_effect=fake_stream),
+            patch.object(chat_router, "_generate_session_title", return_value=""),
+        ):
+            response = chat_router.chat_completions(
+                ChatRequest(
+                    content="今天消息",
+                    web_search=True,
+                    model="deepseek-flash",
+                    provider="official",
+                ),
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+            chunks = asyncio.run(self._collect(response.body_iterator))
+        self.assertIn("回退回答", "".join(chunks))
+        local_search.assert_called_once()
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("tools", calls[1])
+        self.assertIn("本地结果", calls[1]["messages"][-1]["content"])
+
     def test_openai_web_search_uses_responses_api(self) -> None:
         save_settings(
             self.session,
@@ -1814,6 +1881,23 @@ class ImageEnhanceTestCase(unittest.TestCase):
                 override="custom-image",
             ),
             "custom-image",
+        )
+        self.assertEqual(
+            tools_router._pick_image_model(
+                ImageEnhanceRequest(image="https://example.com/a.png"),
+                [
+                    ProviderRead(
+                        id="p-openai",
+                        type="official",
+                        name="OpenAI",
+                        baseUrl="https://api.openai.com/v1",
+                        model="gpt-4o-mini",
+                        apiKey="sk-test",
+                    )
+                ],
+                ServerSettings(api_token=PASSPHRASE),
+            ),
+            "",
         )
 
     def test_image_enhance_falls_back_to_default_plan_without_model(self) -> None:

@@ -809,6 +809,7 @@ async function runBrowserTask() {
           task.message = '已取消敏感操作，任务中止';
           return;
         }
+        step.sensitive = true;
       }
 
       step.status = 'running';
@@ -853,6 +854,23 @@ function handleSend() {
     return;
   }
   void send();
+}
+
+/** 后台标题生成完成后延迟刷新当前会话标题。 */
+function refreshCurrentSessionTitle() {
+  const sessionId = currentSession.value?.id;
+  if (!sessionId) return;
+  window.setTimeout(() => {
+    void api
+      .listSessions()
+      .then((sessions) => {
+        const found = sessions.find((item) => item.id === sessionId);
+        if (found && currentSession.value?.id === sessionId) {
+          currentSession.value = { ...currentSession.value, title: found.title };
+        }
+      })
+      .catch(() => undefined);
+  }, 1500);
 }
 
 function stopCurrent() {
@@ -971,6 +989,7 @@ async function send() {
             if (event.title && currentSession.value) {
               currentSession.value = { ...currentSession.value, title: event.title };
             }
+            refreshCurrentSessionTitle();
             break;
         }
         void scrollToBottom();

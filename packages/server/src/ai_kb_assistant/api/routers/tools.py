@@ -667,11 +667,6 @@ def _pick_image_model(
         lowered = provider.model.lower()
         if any(keyword in lowered for keyword in IMAGE_MODEL_KEYWORDS):
             return provider.model
-    for provider in providers or []:
-        if "api.openai.com" in provider.baseUrl.lower() and (
-            provider.apiKey or config.official_api_key
-        ):
-            return "gpt-image-1"
     return ""
 
 

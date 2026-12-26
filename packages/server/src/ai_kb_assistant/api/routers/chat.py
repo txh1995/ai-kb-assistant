@@ -16,7 +16,7 @@ from sqlmodel import col, select
 from starlette.background import BackgroundTask
 
 from ...config import Settings, get_settings
-from ...core.document_parsing import parse_document_with_provider
+from ...core.document_parsing import native_document_supported, parse_document_with_provider
 from ...core.documents import extract_document_text
 from ...core.llm import chat_endpoint
 from ...core.ocr import extract_text
@@ -331,11 +331,13 @@ def _format_attachments(
         elif item.kind == "file":
             body = ""
             raw = b""
+            native_attempted = False
             if item.content:
                 try:
                     encoded = item.content.split(",", 1)[1] if "," in item.content else item.content
                     raw = base64.b64decode(encoded)
                     if parsing_mode != "local" and provider is not None and config is not None:
+                        native_attempted = native_document_supported(provider, name, parsing_mode)
                         native = parse_document_with_provider(
                             name,
                             raw,
@@ -350,7 +352,12 @@ def _format_attachments(
                     body = f"（文件解析失败：{exc}）"
             if not body and raw:
                 try:
-                    body = extract_document_text(name, raw)
+                    local_text = extract_document_text(name, raw)
+                    body = (
+                        f"（云端解析不可用，已回退本地解析）\n{local_text}"
+                        if native_attempted
+                        else local_text
+                    )
                 except Exception as exc:  # noqa: BLE001 - 本地解析失败时给出原因让模型知晓
                     body = f"（本地文件解析失败：{exc}）"
             body = body or "（未能从该文件中提取到文字内容）"
@@ -476,7 +483,7 @@ def _generate_session_title(
         f"用户：{question[:400]}\n助手：{answer[:400]}"
     )
     if anthropic:
-        payload: dict[str, Any] = {
+        payload = {
             "model": model,
             "max_tokens": 64,
             "messages": [{"role": "user", "content": prompt}],
@@ -485,9 +492,12 @@ def _generate_session_title(
         payload = {
             "model": model,
             "stream": False,
-            "max_tokens": 64,
             "messages": [{"role": "user", "content": prompt}],
         }
+        if re.search(r"(?:^|[/_-])(?:o1|o3|o4|gpt-5)", model.lower()):
+            payload["max_completion_tokens"] = 64
+        else:
+            payload["max_tokens"] = 64
         if _is_deepseek_provider(base_url):
             payload["thinking"] = {"type": "disabled"}
     request = urllib.request.Request(
@@ -935,18 +945,97 @@ def chat_completions(
         try:
             if not base_url or (provider_type == "official" and not api_key):
                 raise RuntimeError("未配置该提供方的 API 地址或 API Key")
-            attempt_payloads = [upstream]
+            attempts: list[dict[str, Any]] = [
+                {"url": url, "payload": upstream, "responses": responses_mode}
+            ]
             if reasoning_active:
                 stripped = _strip_reasoning_params(upstream, _reasoning_extra_keys(config))
                 if stripped != upstream:
-                    attempt_payloads.append(stripped)
-            for attempt_index, attempt_payload in enumerate(attempt_payloads):
+                    attempts.append({"url": url, "payload": stripped, "responses": responses_mode})
+
+            def build_local_search_attempt() -> dict[str, Any]:
+                results: list[Any] = []
+                try:
+                    results = search_web(
+                        payload.content,
+                        limit=5,
+                        provider=config.search_provider,
+                        api_key=config.search_api_key,
+                    )
+                except Exception:  # noqa: BLE001 - 本地搜索失败时仍然继续对话
+                    results = []
+                if results:
+                    local_context = "\n\n" + format_search_results(payload.content, results)
+                    instruction = (
+                        "已附带实时联网搜索结果，请优先依据搜索结果回答，并在引用信息后标注来源链接。"
+                    )
+                else:
+                    local_context = ""
+                    instruction = (
+                        "联网搜索未返回可用结果，请明确告知用户当前无法联网检索，并基于已有知识谨慎回答。"
+                    )
+                local_system = [
+                    part for part in system_parts if "服务端联网搜索能力" not in part
+                ] + [instruction]
+                local_messages = messages[:-1] + [
+                    {"role": "user", "content": user_content + local_context}
+                ]
+                if anthropic:
+                    local_payload: dict[str, Any] = {
+                        "model": model,
+                        "max_tokens": 4096,
+                        "stream": True,
+                        "messages": local_messages,
+                        "system": "\n".join(local_system),
+                    }
+                else:
+                    local_payload = {
+                        "model": model,
+                        "stream": True,
+                        "messages": (
+                            [{"role": "system", "content": "\n".join(local_system)}]
+                            if local_system
+                            else []
+                        )
+                        + local_messages,
+                    }
+                    if chosen.type == "official" and any(
+                        host in base_url.lower() for host in _STREAM_USAGE_HOSTS
+                    ):
+                        local_payload["stream_options"] = {"include_usage": True}
+                _apply_max_output(local_payload, model, anthropic, config.max_output_tokens)
+                _apply_deep_thinking(
+                    local_payload,
+                    base_url,
+                    chosen.type,
+                    model,
+                    anthropic,
+                    reasoning_active,
+                    payload.reasoning_level or "",
+                )
+                if reasoning_active:
+                    _apply_reasoning_extra(local_payload, config)
+                    stripped_local = _strip_reasoning_params(
+                        local_payload, _reasoning_extra_keys(config)
+                    )
+                    if stripped_local != local_payload:
+                        local_payload = stripped_local
+                return {"url": chat_url, "payload": local_payload, "responses": False}
+
+            local_search_added = False
+            attempt_index = 0
+            while attempt_index < len(attempts):
+                attempt = attempts[attempt_index]
                 started = False
                 try:
                     stream_events = (
-                        _iter_responses_upstream(url, headers, attempt_payload)
-                        if responses_mode
-                        else _iter_upstream(url, headers, attempt_payload, anthropic)
+                        _iter_responses_upstream(
+                            str(attempt["url"]), headers, attempt["payload"]
+                        )
+                        if attempt["responses"]
+                        else _iter_upstream(
+                            str(attempt["url"]), headers, attempt["payload"], anthropic
+                        )
                     )
                     for text, thought, chunk_usage in stream_events:
                         started = True
@@ -974,13 +1063,15 @@ def chat_completions(
                             }
                     break
                 except urllib.error.HTTPError as exc:
-                    # 部分厂商/模型不支持推理参数时返回 400/422，自动去掉推理参数重试一次
-                    if (
-                        attempt_index < len(attempt_payloads) - 1
-                        and not started
-                        and exc.code in (400, 422)
-                    ):
-                        continue
+                    if not started and exc.code in (400, 422):
+                        if attempt_index < len(attempts) - 1:
+                            attempt_index += 1
+                            continue
+                        if server_web_search and not local_search_added:
+                            local_search_added = True
+                            attempts.append(build_local_search_attempt())
+                            attempt_index += 1
+                            continue
                     raise
         except (urllib.error.URLError, OSError, ValueError, RuntimeError) as exc:
             result_status = "error"
