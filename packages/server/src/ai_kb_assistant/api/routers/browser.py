@@ -186,7 +186,14 @@ def plan_browser_task(
     if not anthropic and _supports_json_mode(base_url):
         upstream["response_format"] = {"type": "json_object"}
     try:
-        content = _complete(url, headers, upstream)
+        try:
+            content = _complete(url, headers, upstream)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (400, 422) and "response_format" in upstream:
+                upstream.pop("response_format", None)
+                content = _complete(url, headers, upstream)
+            else:
+                raise
         data = _extract_json(content)
         plan = BrowserPlanRead.model_validate(data)
     except urllib.error.URLError as exc:

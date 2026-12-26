@@ -387,6 +387,12 @@ async function executeStep(step: BrowserStep): Promise<BrowserStepResult> {
             error: `未找到输入框（${step.target ?? step.text ?? '当前页面'}）`,
           };
         }
+        if (target instanceof HTMLInputElement && target.type === 'password') {
+          return {
+            ok: false,
+            error: '检测到密码输入框，出于安全考虑已阻止自动填写，请手动输入',
+          };
+        }
         highlight(target);
         target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
         await delay(200);

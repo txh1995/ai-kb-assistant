@@ -15,7 +15,7 @@ export const LOCAL_PROVIDER_PRESETS: ProviderPreset[] = [
     name: 'Ollama',
     type: 'local',
     baseUrl: 'http://127.0.0.1:11434/v1',
-    model: 'deepseek-chat',
+    model: 'qwen3:8b',
     iconKey: 'ollama',
   },
   {
@@ -125,7 +125,7 @@ export const CLOUD_PROVIDER_PRESETS: ProviderPreset[] = [
     name: 'OpenRouter',
     type: 'official',
     baseUrl: 'https://openrouter.ai/api/v1',
-    model: 'deepseek/deepseek-chat',
+    model: 'openai/gpt-4o-mini',
   },
 ];
 

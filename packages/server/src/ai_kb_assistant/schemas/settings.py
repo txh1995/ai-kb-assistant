@@ -59,6 +59,8 @@ class GeneralSettingsRead(BaseModel):
     wordSelectionAssistant: bool = True
     selectionTranslate: bool = True
     documentParsingMode: Literal["local", "auto", "api"] = "auto"
+    documentRichLayout: bool = True
+    imageModel: str = ""
 
 
 class GeneralSettingsWrite(BaseModel):
@@ -66,6 +68,8 @@ class GeneralSettingsWrite(BaseModel):
     wordSelectionAssistant: bool = True
     selectionTranslate: bool = True
     documentParsingMode: Literal["local", "auto", "api"] = "auto"
+    documentRichLayout: bool = True
+    imageModel: str = ""
 
 
 class ModelConfigRead(BaseModel):

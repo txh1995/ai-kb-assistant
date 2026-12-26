@@ -97,6 +97,8 @@ export interface GeneralSettings {
   wordSelectionAssistant: boolean;
   selectionTranslate: boolean;
   documentParsingMode?: DocumentParsingMode;
+  documentRichLayout?: boolean;
+  imageModel?: string;
 }
 
 export interface ModelConfig {

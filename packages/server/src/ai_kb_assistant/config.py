@@ -41,8 +41,18 @@ class Settings(BaseSettings):
     )
     official_image_model: str | None = Field(
         default=None,
-        validation_alias="OFFICIAL_IMAGE_MODEL",
+        validation_alias=AliasChoices("OFFICIAL_IMAGE_MODEL", "official_image_model"),
         description="图像重绘模型名（支持 /images/edits 的 OpenAI 兼容模型），未配置时走本地工具链",
+    )
+    official_image_base_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("OFFICIAL_IMAGE_BASE_URL", "official_image_base_url"),
+        description="独立图像模型服务地址，可与聊天模型使用不同厂商",
+    )
+    official_image_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("OFFICIAL_IMAGE_API_KEY", "official_image_api_key"),
+        description="独立图像模型服务 API Key",
     )
     token_price_input: float | None = Field(
         default=None,

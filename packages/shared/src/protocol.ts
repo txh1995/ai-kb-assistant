@@ -612,6 +612,16 @@ export interface components {
              * @enum {string}
              */
             documentParsingMode: "local" | "auto" | "api";
+            /**
+             * Documentrichlayout
+             * @default true
+             */
+            documentRichLayout: boolean;
+            /**
+             * Imagemodel
+             * @default
+             */
+            imageModel: string;
         };
         /** GeneralSettingsWrite */
         GeneralSettingsWrite: {
@@ -633,6 +643,16 @@ export interface components {
              * @enum {string}
              */
             documentParsingMode: "local" | "auto" | "api";
+            /**
+             * Documentrichlayout
+             * @default true
+             */
+            documentRichLayout: boolean;
+            /**
+             * Imagemodel
+             * @default
+             */
+            imageModel: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {

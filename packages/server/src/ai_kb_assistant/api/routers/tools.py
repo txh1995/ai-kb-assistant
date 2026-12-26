@@ -45,8 +45,30 @@ from ..errors import api_error
 router = APIRouter(prefix="/tools", tags=["tools"], dependencies=[Depends(verify_api_token)])
 
 OLLAMA_CHAT_URL = "http://127.0.0.1:11434/api/chat"
-DEFAULT_MODEL = "deepseek-chat"
+DEFAULT_MODEL = "qwen3:8b"
 TRANSLATE_TIMEOUT = 20
+
+
+def _local_ollama_model(providers: Sequence[ProviderRead] | None) -> str:
+    for provider in providers or []:
+        if provider.type == "local" and provider.model:
+            return provider.model
+    return DEFAULT_MODEL
+
+
+def _chat_completion_with_retry(
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str] | None = None,
+) -> str:
+    """JSON 模式被厂商拒绝时自动去掉 response_format 重试一次。"""
+    try:
+        return _chat_completion(url, payload, headers)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (400, 422) and "response_format" in payload:
+            fallback = {key: value for key, value in payload.items() if key != "response_format"}
+            return _chat_completion(url, fallback, headers)
+        raise
 
 
 def _chat_completion(
@@ -133,7 +155,7 @@ def _chat_with_fallback(
         {"role": "user", "content": text},
     ]
     ollama_payload: dict[str, Any] = {
-        "model": DEFAULT_MODEL,
+        "model": _local_ollama_model(providers),
         "stream": False,
         "messages": messages,
     }
@@ -173,7 +195,7 @@ def _chat_with_fallback(
     if json_mode and not anthropic and _supports_json_mode(base_url):
         upstream["response_format"] = {"type": "json_object"}
     try:
-        result = _chat_completion(url, upstream, headers)
+        result = _chat_completion_with_retry(url, upstream, headers)
         if result:
             return result
     except (urllib.error.URLError, OSError, ValueError):
@@ -219,7 +241,7 @@ def _vision_completion(
     """把图片与文字一起发给支持视觉的模型；本地 Ollama 不可用时回退官方厂商。"""
     data_url, mime, b64 = _image_parts(image)
     ollama_payload: dict[str, Any] = {
-        "model": DEFAULT_MODEL,
+        "model": _local_ollama_model(providers),
         "stream": False,
         "messages": [{"role": "user", "content": user_prompt, "images": [b64]}],
     }
@@ -282,7 +304,7 @@ def _vision_completion(
     if json_mode and not anthropic and _supports_json_mode(base_url):
         upstream["response_format"] = {"type": "json_object"}
     try:
-        result = _chat_completion(url, upstream, headers)
+        result = _chat_completion_with_retry(url, upstream, headers)
         if result:
             return result
     except (urllib.error.URLError, OSError, ValueError):
@@ -633,16 +655,75 @@ def _pick_image_model(
     payload: ImageEnhanceRequest,
     providers: Sequence[ProviderRead] | None,
     config: AppSettings,
+    override: str = "",
 ) -> str:
     if (payload.model or "").strip():
         return str(payload.model).strip()
+    if (override or "").strip():
+        return str(override).strip()
     if (config.official_image_model or "").strip():
         return str(config.official_image_model).strip()
     for provider in providers or []:
         lowered = provider.model.lower()
         if any(keyword in lowered for keyword in IMAGE_MODEL_KEYWORDS):
             return provider.model
+    for provider in providers or []:
+        if "api.openai.com" in provider.baseUrl.lower() and (
+            provider.apiKey or config.official_api_key
+        ):
+            return "gpt-image-1"
     return ""
+
+
+def _resolve_image_endpoint(
+    providers: Sequence[ProviderRead] | None,
+    config: AppSettings,
+    image_model: str,
+) -> tuple[str, str] | None:
+    """解析图片模型使用的服务地址与 Key，支持独立图片服务配置。"""
+    if config.official_image_base_url and (
+        config.official_image_api_key or config.official_api_key
+    ):
+        return (
+            config.official_image_base_url.rstrip("/"),
+            config.official_image_api_key or config.official_api_key or "",
+        )
+    candidates = list(providers or [])
+    lowered_model = image_model.lower()
+    if lowered_model.startswith(("gpt-image", "dall-e")):
+        preferred = next(
+            (
+                item
+                for item in candidates
+                if "api.openai.com" in item.baseUrl.lower()
+                and (item.apiKey or config.official_api_key)
+            ),
+            None,
+        )
+        if preferred is not None:
+            return preferred.baseUrl.rstrip("/"), preferred.apiKey or config.official_api_key or ""
+    preferred = next(
+        (
+            item
+            for item in candidates
+            if any(keyword in item.model.lower() for keyword in IMAGE_MODEL_KEYWORDS)
+            and (item.apiKey or config.official_api_key)
+        ),
+        None,
+    )
+    if preferred is not None:
+        return preferred.baseUrl.rstrip("/"), preferred.apiKey or config.official_api_key or ""
+    try:
+        base_url, api_key, _model = resolve_official_provider(
+            candidates,
+            config.official_api_key,
+            prefer_model=image_model,
+            fallback_base_url=config.official_base_url,
+            fallback_model=config.official_image_model or config.official_model,
+        )
+    except ValueError:
+        return None
+    return base_url.rstrip("/"), api_key
 
 
 def _parse_generated_image(body: dict[str, Any]) -> bytes | None:
@@ -668,23 +749,19 @@ def _regenerate_with_model(
     payload: ImageEnhanceRequest,
     providers: Sequence[ProviderRead] | None,
     config: AppSettings | None,
+    image_model_override: str = "",
 ) -> bytes | None:
     """用支持图像重绘的模型读取内容后重新生成高清无水印图片；不支持时返回 None。"""
     cfg = config if isinstance(config, AppSettings) else get_settings()
-    image_model = _pick_image_model(payload, providers, cfg)
+    image_model = _pick_image_model(payload, providers, cfg, image_model_override)
     if not image_model:
         return None
-    try:
-        base_url, api_key, model = resolve_official_provider(
-            providers or [],
-            cfg.official_api_key,
-            prefer_model=image_model,
-            fallback_base_url=cfg.official_base_url,
-            fallback_model=cfg.official_image_model or cfg.official_model,
-        )
-    except ValueError:
+    endpoint = _resolve_image_endpoint(providers, cfg, image_model)
+    if endpoint is None:
         return None
-    if "api.anthropic.com" in base_url:
+    base_url, api_key = endpoint
+    model = image_model
+    if not api_key or "api.anthropic.com" in base_url:
         return None
 
     description = str(plan.get("description") or "").strip()
@@ -754,6 +831,12 @@ def image_enhance(
 ) -> ImageEnhanceResponse:
     """模型读取图片内容后重绘或本地工具处理，输出高分辨率无水印 PNG。"""
     providers, cfg = _official_context(db, config)
+    db_image_model = ""
+    if isinstance(db, DBSession) and isinstance(config, AppSettings):
+        try:
+            db_image_model = load_settings(db, cfg.api_token).general.imageModel
+        except Exception:  # noqa: BLE001 - 读取设置失败时使用环境变量配置
+            db_image_model = ""
     prompt = (payload.prompt or "").strip() or DEFAULT_ENHANCE_PROMPT
     try:
         image_bytes, mime = _load_image_bytes(payload.image)
@@ -771,7 +854,13 @@ def image_enhance(
         source_height = int(info.get("height") or 0)
         scale = int(plan["scale"])
         regenerated = _regenerate_with_model(
-            image_bytes, mime, plan, payload, providers, cfg
+            image_bytes,
+            mime,
+            plan,
+            payload,
+            providers,
+            cfg,
+            image_model_override=db_image_model,
         )
         if regenerated is not None:
             enhanced, width, height = finalize_generated_image(

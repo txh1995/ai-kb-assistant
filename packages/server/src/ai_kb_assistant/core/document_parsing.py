@@ -260,12 +260,17 @@ def _parse_deepseek(
     filename: str,
     mime: str,
     data: bytes,
+    rich_layout: bool = True,
 ) -> str:
     root = provider.baseUrl.rstrip("/").removesuffix("/v1")
     headers = {"Authorization": f"Bearer {_api_key(provider, config)}"}
     extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    # PDF/PPT 等图文混排文档保留图表与版式，Word 等纯文本为主文档只提取文字
-    purpose = "rich_layout_recognition" if extension in ("pdf", "ppt", "pptx") else "text_recognition"
+    # 开启富布局时 PDF/PPT 保留图表与版式，否则只提取文字
+    purpose = (
+        "rich_layout_recognition"
+        if rich_layout and extension in ("pdf", "ppt", "pptx")
+        else "text_recognition"
+    )
     uploaded = _upload_multipart(
         f"{root}/files",
         headers,
@@ -584,6 +589,7 @@ def parse_document_with_provider(
     provider: ProviderRead | object | None,
     config: Settings,
     mode: str = "auto",
+    rich_layout: bool = True,
 ) -> str | None:
     """尝试用厂商原生文件解析接口提取文本；不支持或失败时返回 None。"""
     if not native_document_supported(provider, filename, mode):
@@ -595,7 +601,12 @@ def parse_document_with_provider(
         return None
     mime = mimetypes.guess_type(filename)[0] or "application/pdf"
     try:
-        text = adapter(provider, config, filename, mime, raw)  # type: ignore[arg-type]
+        if vendor == "deepseek":
+            text = _parse_deepseek(
+                provider, config, filename, mime, raw, rich_layout=rich_layout
+            )  # type: ignore[arg-type]
+        else:
+            text = adapter(provider, config, filename, mime, raw)  # type: ignore[arg-type]
     except Exception:  # noqa: BLE001 - 厂商解析失败时统一回退本地解析
         return None
     text = (text or "").strip()

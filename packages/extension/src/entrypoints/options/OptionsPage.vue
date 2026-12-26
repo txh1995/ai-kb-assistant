@@ -961,8 +961,17 @@ const shortcutLabels: Record<string, string> = {
               <h3>功能开关</h3>
               <div class="switch-row">
                 <span class="switch-label">
-                  <strong>划词辅助助手</strong>
-                  <small>选中文本后右键可添加到插件输入框</small>
+                  <span class="feature-name">
+                    <strong>划词辅助助手</strong>
+                    <span
+                      class="feature-tip"
+                      v-tooltip="'选中文本后右键可添加到插件输入框'"
+                      tabindex="0"
+                      aria-label="选中文本后右键可添加到插件输入框"
+                    >
+                      <AppIcon name="info" :size="13" />
+                    </span>
+                  </span>
                 </span>
                 <input
                   type="checkbox"
@@ -972,8 +981,17 @@ const shortcutLabels: Record<string, string> = {
               </div>
               <div class="switch-row">
                 <span class="switch-label">
-                  <strong>划词翻译</strong>
-                  <small>选中文本后右键可翻译选中文本</small>
+                  <span class="feature-name">
+                    <strong>划词翻译</strong>
+                    <span
+                      class="feature-tip"
+                      v-tooltip="'选中文本后右键可翻译选中文本'"
+                      tabindex="0"
+                      aria-label="选中文本后右键可翻译选中文本"
+                    >
+                      <AppIcon name="info" :size="13" />
+                    </span>
+                  </span>
                 </span>
                 <input
                   type="checkbox"
@@ -981,12 +999,19 @@ const shortcutLabels: Record<string, string> = {
                   aria-label="划词翻译"
                 />
               </div>
-              <div class="document-mode-row">
+              <div class="document-mode-row stacked">
                 <span class="switch-label">
-                  <strong>文档解析方式</strong>
-                  <small>
-                    本地解析兼容所有模型且不上传文件；自动模式会优先使用云端厂商的文件解析能力
-                  </small>
+                  <span class="feature-name">
+                    <strong>文档解析方式</strong>
+                    <span
+                      class="feature-tip"
+                      v-tooltip="'自动/模型 API 模式在支持的云端厂商下会把文件上传给厂商解析（可能产生解析费用），失败时自动回退本地；介意隐私请选仅本地解析'"
+                      tabindex="0"
+                      aria-label="文档解析方式说明"
+                    >
+                      <AppIcon name="info" :size="13" />
+                    </span>
+                  </span>
                 </span>
                 <select
                   v-model="settings.general.documentParsingMode"
@@ -998,6 +1023,50 @@ const shortcutLabels: Record<string, string> = {
                   <option value="local">仅本地解析</option>
                   <option value="api">优先模型 API</option>
                 </select>
+              </div>
+              <div class="document-mode-row">
+                <span class="switch-label">
+                  <span class="feature-name">
+                    <strong>富布局文档解析</strong>
+                    <span
+                      class="feature-tip"
+                      v-tooltip="'PDF/PPT 等图文文档保留图表与版式（DeepSeek 会使用富布局解析，增加少量输入 token）'"
+                      tabindex="0"
+                      aria-label="富布局文档解析说明"
+                    >
+                      <AppIcon name="info" :size="13" />
+                    </span>
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  v-model="settings.general.documentRichLayout"
+                  aria-label="富布局文档解析"
+                  @change="void persistCurrentSettings()"
+                />
+              </div>
+              <div class="document-mode-row stacked">
+                <span class="switch-label">
+                  <span class="feature-name">
+                    <strong>图片重绘模型</strong>
+                    <span
+                      class="feature-tip"
+                      v-tooltip="'高清修复时用于 AI 重绘的模型，支持 /images/edits 的 OpenAI 兼容模型（如 gpt-image-1）；留空时按当前厂商模型名自动判断'"
+                      tabindex="0"
+                      aria-label="图片重绘模型说明"
+                    >
+                      <AppIcon name="info" :size="13" />
+                    </span>
+                  </span>
+                </span>
+                <input
+                  v-model.trim="settings.general.imageModel"
+                  type="text"
+                  class="billing-select image-model-input"
+                  placeholder="例如 gpt-image-1"
+                  aria-label="图片重绘模型"
+                  @change="void persistCurrentSettings()"
+                />
               </div>
             </div>
           </section>
@@ -2271,6 +2340,23 @@ label select:focus {
   font-size: var(--fs-body);
   font-weight: 500;
 }
+.feature-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.feature-tip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-muted);
+  cursor: help;
+  outline: none;
+}
+.feature-tip:hover,
+.feature-tip:focus-visible {
+  color: var(--color-primary);
+}
 .switch-label small {
   display: block;
   margin-top: 2px;
@@ -2320,6 +2406,54 @@ label select:focus {
 .document-mode-row .billing-select {
   width: 132px;
   flex-shrink: 0;
+}
+.document-mode-row .image-model-input {
+  width: 170px;
+  padding: 0 8px;
+  box-sizing: border-box;
+}
+.document-mode-row.stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+}
+.document-mode-row.stacked .switch-label {
+  width: 100%;
+}
+.document-mode-row.stacked .billing-select,
+.document-mode-row.stacked .image-model-input {
+  width: 100%;
+  margin-top: 0;
+  box-sizing: border-box;
+}
+.document-mode-row input[type='checkbox'] {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  flex-shrink: 0;
+  appearance: none;
+  border-radius: 10px;
+  background: #d7dee5;
+  cursor: pointer;
+  transition: background 0.18s;
+}
+.document-mode-row input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  transform: translateY(-50%);
+  transition: transform 0.18s;
+}
+.document-mode-row input[type='checkbox']:checked {
+  background: var(--color-primary);
+}
+.document-mode-row input[type='checkbox']:checked::after {
+  transform: translate(14px, -50%);
 }
 
 /* ---- 本地令牌 ---- */

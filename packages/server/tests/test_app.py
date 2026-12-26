@@ -1046,6 +1046,24 @@ class SessionAndChatTestCase(unittest.TestCase):
         trimmed = chat_router._trim_history(messages, 1000)
         self.assertEqual([item["content"][0] for item in trimmed], ["b", "c"])
 
+    def test_strip_reasoning_params_for_retry(self) -> None:
+        config = ServerSettings(
+            api_token=PASSPHRASE,
+            reasoning_extra_params='{"custom_think": true}',
+        )
+        payload = {
+            "model": "demo",
+            "messages": [],
+            "thinking": {"type": "enabled"},
+            "reasoning_effort": "high",
+            "custom_think": True,
+            "temperature": 0.2,
+        }
+        stripped = chat_router._strip_reasoning_params(
+            payload, chat_router._reasoning_extra_keys(config)
+        )
+        self.assertEqual(stripped, {"model": "demo", "messages": [], "temperature": 0.2})
+
     def test_deepseek_web_search_uses_server_tools(self) -> None:
         save_settings(
             self.session,
@@ -1281,6 +1299,7 @@ class DocumentParsingProviderTestCase(unittest.TestCase):
                         }
                     ],
                     "documentParsingMode": "local",
+                    "documentRichLayout": False,
                 },
                 model={
                     "model": "deepseek-chat",
@@ -1293,8 +1312,11 @@ class DocumentParsingProviderTestCase(unittest.TestCase):
         )
         loaded = load_settings(self.session, PASSPHRASE)
         self.assertEqual(loaded.general.documentParsingMode, "local")
+        self.assertFalse(loaded.general.documentRichLayout)
         reset_settings(self.session, PASSPHRASE, "general")
-        self.assertEqual(load_settings(self.session, PASSPHRASE).general.documentParsingMode, "auto")
+        reset_loaded = load_settings(self.session, PASSPHRASE)
+        self.assertEqual(reset_loaded.general.documentParsingMode, "auto")
+        self.assertTrue(reset_loaded.general.documentRichLayout)
 
     def test_native_document_supported_by_vendor_and_extension(self) -> None:
         from ai_kb_assistant.core.document_parsing import native_document_supported
@@ -1775,6 +1797,24 @@ class ImageEnhanceTestCase(unittest.TestCase):
         self.assertIn("分辨率", result.prompt)
         self.assertEqual(result.filename, "风景_照片-enhanced.png")
         planner.assert_called_once()
+
+    def test_image_model_resolution_supports_independent_endpoint(self) -> None:
+        config = ServerSettings(
+            api_token=PASSPHRASE,
+            official_image_base_url="https://api.openai.com/v1",
+            official_image_api_key="sk-image",
+        )
+        endpoint = tools_router._resolve_image_endpoint([], config, "gpt-image-1")
+        self.assertEqual(endpoint, ("https://api.openai.com/v1", "sk-image"))
+        self.assertEqual(
+            tools_router._pick_image_model(
+                ImageEnhanceRequest(image="https://example.com/a.png"),
+                [],
+                config,
+                override="custom-image",
+            ),
+            "custom-image",
+        )
 
     def test_image_enhance_falls_back_to_default_plan_without_model(self) -> None:
         with (

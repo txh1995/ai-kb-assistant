@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 from sqlmodel import Session as DBSession
 from sqlmodel import col, select
+from starlette.background import BackgroundTask
 
 from ...config import Settings, get_settings
 from ...core.document_parsing import parse_document_with_provider
@@ -297,6 +298,7 @@ def _format_attachments(
     config: Settings | None = None,
     provider: object | None = None,
     parsing_mode: str = "auto",
+    rich_layout: bool = True,
 ) -> str:
     """把上传的文本/图片附件转成模型可读文本：文档支持厂商原生解析并自动回退本地解析。"""
     if not payload.attachments:
@@ -335,7 +337,12 @@ def _format_attachments(
                     raw = base64.b64decode(encoded)
                     if parsing_mode != "local" and provider is not None and config is not None:
                         native = parse_document_with_provider(
-                            name, raw, provider, config, parsing_mode
+                            name,
+                            raw,
+                            provider,
+                            config,
+                            parsing_mode,
+                            rich_layout=rich_layout,
                         )
                         if native:
                             body = native
@@ -507,6 +514,64 @@ def _generate_session_title(
     return title[:30]
 
 
+def _generate_title_background(
+    url: str,
+    headers: dict[str, str],
+    anthropic: bool,
+    model: str,
+    base_url: str,
+    question: str,
+    holder: dict[str, str],
+    session_id: str,
+    db_engine: object,
+) -> None:
+    """流式响应结束后异步生成会话标题，不阻塞对话完成。"""
+    answer = (holder.get("content") or "").strip()
+    if not answer:
+        return
+    try:
+        title = _generate_session_title(url, headers, anthropic, model, base_url, question, answer)
+    except Exception:  # noqa: BLE001 - 标题生成失败不影响对话结果
+        return
+    if not title:
+        return
+    try:
+        with DBSession(db_engine) as title_db:  # type: ignore[arg-type]
+            row = title_db.get(SessionModel, session_id)
+            if row:
+                row.title = title
+                title_db.add(row)
+                title_db.commit()
+    except Exception:  # noqa: BLE001 - 数据库写入失败忽略
+        return
+
+
+def _reasoning_extra_keys(config: Settings) -> set[str]:
+    raw = (config.reasoning_extra_params or "").strip()
+    if not raw:
+        return set()
+    try:
+        extra = json.loads(raw)
+    except ValueError:
+        return set()
+    return {str(key) for key in extra} if isinstance(extra, dict) else set()
+
+
+def _strip_reasoning_params(payload: dict[str, Any], extra_keys: set[str]) -> dict[str, Any]:
+    """构造去掉厂商推理参数的降级请求，用于不支持参数的模型重试。"""
+    keys = {
+        "thinking",
+        "reasoning_effort",
+        "reasoning",
+        "enable_thinking",
+        "think",
+        "reasoning_split",
+        "extra_body",
+        *extra_keys,
+    }
+    return {key: value for key, value in payload.items() if key not in keys}
+
+
 def _apply_max_output(
     upstream: dict[str, Any],
     model: str,
@@ -655,6 +720,7 @@ def chat_completions(
         config,
         chosen,
         settings.general.documentParsingMode,
+        rich_layout=settings.general.documentRichLayout,
     )
     user_content = (
         f"{payload.content}\n\n{attachment_text}" if attachment_text else payload.content
@@ -706,7 +772,16 @@ def chat_completions(
     dashscope_search = bool(payload.web_search) and (
         "dashscope" in lowered_chosen_base or "aliyuncs.com" in lowered_chosen_base
     )
-    server_web_search = deepseek_search or openai_search or anthropic_search or dashscope_search
+    openrouter_search = bool(payload.web_search) and "openrouter.ai" in lowered_chosen_base
+    zhipu_search = bool(payload.web_search) and "bigmodel.cn" in lowered_chosen_base
+    server_web_search = (
+        deepseek_search
+        or openai_search
+        or anthropic_search
+        or dashscope_search
+        or openrouter_search
+        or zhipu_search
+    )
     if server_web_search:
         system_parts.append(
             "你已具备服务端联网搜索能力，需要实时信息时请使用联网搜索并在回答中标注参考来源。"
@@ -810,6 +885,19 @@ def chat_completions(
             ]
         )
         upstream["tools"] = existing_tools
+    if zhipu_search:
+        existing_tools = list(upstream.get("tools") or [])
+        existing_tools.append(
+            {
+                "type": "web_search",
+                "web_search": {"enable": True, "search_result": True},
+            }
+        )
+        upstream["tools"] = existing_tools
+    if openrouter_search:
+        plugins = list(upstream.get("plugins") or [])
+        plugins.append({"id": "web"})
+        upstream["plugins"] = plugins
     if responses_mode:
         if "reasoning_effort" in upstream:
             upstream["reasoning"] = {"effort": upstream.pop("reasoning_effort")}
@@ -820,6 +908,23 @@ def chat_completions(
         upstream.pop("stream_options", None)
     provider_id = chosen.id
     provider_type = chosen.type
+    title_holder: dict[str, str] = {"content": ""}
+    title_task = (
+        BackgroundTask(
+            _generate_title_background,
+            chat_url,
+            headers,
+            anthropic,
+            model,
+            base_url,
+            payload.content,
+            title_holder,
+            session_id,
+            engine,
+        )
+        if should_generate_title and chosen.type == "official"
+        else None
+    )
 
     def event_stream() -> Iterator[str]:
         content = ""
@@ -830,30 +935,53 @@ def chat_completions(
         try:
             if not base_url or (provider_type == "official" and not api_key):
                 raise RuntimeError("未配置该提供方的 API 地址或 API Key")
-            stream_events = (
-                _iter_responses_upstream(url, headers, upstream)
-                if responses_mode
-                else _iter_upstream(url, headers, upstream, anthropic)
-            )
-            for text, thought, chunk_usage in stream_events:
-                with _stop_lock:
-                    stopped = session_id in _stopped_sessions
-                if stopped:
-                    with _stop_lock:
-                        _stopped_sessions.discard(session_id)
-                    result_status = "stopped"
+            attempt_payloads = [upstream]
+            if reasoning_active:
+                stripped = _strip_reasoning_params(upstream, _reasoning_extra_keys(config))
+                if stripped != upstream:
+                    attempt_payloads.append(stripped)
+            for attempt_index, attempt_payload in enumerate(attempt_payloads):
+                started = False
+                try:
+                    stream_events = (
+                        _iter_responses_upstream(url, headers, attempt_payload)
+                        if responses_mode
+                        else _iter_upstream(url, headers, attempt_payload, anthropic)
+                    )
+                    for text, thought, chunk_usage in stream_events:
+                        started = True
+                        with _stop_lock:
+                            stopped = session_id in _stopped_sessions
+                        if stopped:
+                            with _stop_lock:
+                                _stopped_sessions.discard(session_id)
+                            result_status = "stopped"
+                            break
+                        if text:
+                            content += text
+                            yield _sse({"type": "delta", "text": text})
+                        if thought:
+                            reasoning += thought
+                            yield _sse({"type": "reasoning", "text": thought})
+                        if chunk_usage:
+                            usage = {
+                                **(usage or {}),
+                                **{
+                                    key: value
+                                    for key, value in chunk_usage.items()
+                                    if value is not None
+                                },
+                            }
                     break
-                if text:
-                    content += text
-                    yield _sse({"type": "delta", "text": text})
-                if thought:
-                    reasoning += thought
-                    yield _sse({"type": "reasoning", "text": thought})
-                if chunk_usage:
-                    usage = {
-                        **(usage or {}),
-                        **{key: value for key, value in chunk_usage.items() if value is not None},
-                    }
+                except urllib.error.HTTPError as exc:
+                    # 部分厂商/模型不支持推理参数时返回 400/422，自动去掉推理参数重试一次
+                    if (
+                        attempt_index < len(attempt_payloads) - 1
+                        and not started
+                        and exc.code in (400, 422)
+                    ):
+                        continue
+                    raise
         except (urllib.error.URLError, OSError, ValueError, RuntimeError) as exc:
             result_status = "error"
             error_message = str(exc)
@@ -884,35 +1012,14 @@ def chat_completions(
                     completion,
                     amount=_estimate_amount(config, prompt, completion),
                 )
-        generated_title = ""
-        if (
-            should_generate_title
-            and provider_type == "official"
-            and content.strip()
-            and not error_message
-        ):
-            try:
-                generated_title = _generate_session_title(
-                    chat_url,
-                    headers,
-                    anthropic,
-                    model,
-                    base_url,
-                    payload.content,
-                    content,
-                )
-            except Exception:  # noqa: BLE001 - 标题生成失败不影响对话结果
-                generated_title = ""
-            if generated_title:
-                with DBSession(engine) as title_db:
-                    title_row = title_db.get(SessionModel, session_id)
-                    if title_row:
-                        title_row.title = generated_title
-                        title_db.add(title_row)
-                        title_db.commit()
-        yield _sse({"type": "done", "usage": usage, "title": generated_title or None})
+        title_holder["content"] = content
+        yield _sse({"type": "done", "usage": usage})
 
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        background=title_task,
+    )
 
 
 @router.post("/stop")

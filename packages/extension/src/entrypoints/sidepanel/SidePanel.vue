@@ -134,6 +134,13 @@ const SENSITIVE_WORDS = [
   '取消订单',
   '同意',
   '授权',
+  '密码',
+  '银行卡',
+  '身份证',
+  '验证码',
+  '手机号',
+  '绑定',
+  '支付密码',
 ];
 interface Attachment {
   id: string;

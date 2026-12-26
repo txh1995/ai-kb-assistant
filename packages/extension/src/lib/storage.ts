@@ -18,6 +18,8 @@ export const DEFAULT_SETTINGS: Settings = {
     wordSelectionAssistant: true,
     selectionTranslate: true,
     documentParsingMode: 'auto',
+    documentRichLayout: true,
+    imageModel: '',
   },
   model: {
     model: '',
@@ -85,6 +87,8 @@ function mergeSettings(raw: Partial<Settings>, token: string): Settings {
         raw.general?.documentParsingMode === 'local' || raw.general?.documentParsingMode === 'api'
           ? raw.general.documentParsingMode
           : 'auto',
+      documentRichLayout: raw.general?.documentRichLayout !== false,
+      imageModel: typeof raw.general?.imageModel === 'string' ? raw.general.imageModel : '',
       providers: (raw.general?.providers ?? DEFAULT_SETTINGS.general.providers).map((item) => ({
         ...item,
       })),
@@ -116,6 +120,8 @@ function isDefaultLikeBackend(remote: Settings): boolean {
     remote.general.wordSelectionAssistant === def.general.wordSelectionAssistant &&
     remote.general.selectionTranslate === def.general.selectionTranslate &&
     remote.general.documentParsingMode === def.general.documentParsingMode &&
+    remote.general.documentRichLayout === def.general.documentRichLayout &&
+    remote.general.imageModel === def.general.imageModel &&
     remote.model.model === def.model.model &&
     remote.model.reasoningLevel === def.model.reasoningLevel &&
     remote.model.configs.length === 1 &&
@@ -141,6 +147,8 @@ function hasCustomLocalSettings(cached: Partial<Settings> | null): boolean {
     cached.general.selectionTranslate === false ||
     (cached.general.documentParsingMode &&
       cached.general.documentParsingMode !== def.general.documentParsingMode) ||
+    cached.general.documentRichLayout === false ||
+    Boolean(cached.general.imageModel) ||
     (cached.model?.configs?.length ?? 0) > 1 ||
     Boolean(cached.model?.configs?.some((item) => item.model !== def.model.model)) ||
     Object.keys(cached.model?.customModels ?? {}).length > 0 ||

@@ -18,7 +18,7 @@ describe('provider presets and icons', () => {
   });
 
   it('resolves model icons with sensible fallbacks', () => {
-    expect(resolveModelIcon('deepseek-chat')?.key).toBe('deepseek');
+    expect(resolveModelIcon('deepseek-flash')?.key).toBe('deepseek');
     expect(resolveModelIcon('', 'local')?.key).toBe('ollama');
     expect(resolveModelIcon('phi3:mini', 'local')?.key).toBe('ollama');
     expect(resolveModelIcon('', 'official')).toBeNull();
