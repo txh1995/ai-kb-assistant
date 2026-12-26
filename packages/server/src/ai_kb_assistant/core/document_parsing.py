@@ -263,10 +263,13 @@ def _parse_deepseek(
 ) -> str:
     root = provider.baseUrl.rstrip("/").removesuffix("/v1")
     headers = {"Authorization": f"Bearer {_api_key(provider, config)}"}
+    extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    # PDF/PPT 等图文混排文档保留图表与版式，Word 等纯文本为主文档只提取文字
+    purpose = "rich_layout_recognition" if extension in ("pdf", "ppt", "pptx") else "text_recognition"
     uploaded = _upload_multipart(
         f"{root}/files",
         headers,
-        [("purpose", "text_recognition")],
+        [("purpose", purpose)],
         filename,
         mime,
         data,

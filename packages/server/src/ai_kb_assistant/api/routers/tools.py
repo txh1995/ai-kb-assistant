@@ -98,23 +98,49 @@ VISION_RECOGNIZE_SYSTEM = (
 )
 
 
+def _supports_json_mode(base_url: str) -> bool:
+    lowered = base_url.lower()
+    return any(
+        host in lowered
+        for host in (
+            "api.openai.com",
+            "api.deepseek.com",
+            "dashscope.aliyuncs.com",
+            "api.moonshot.cn",
+            "open.bigmodel.cn",
+            "ark.cn-beijing.volces.com",
+            "api.x.ai",
+            "api.mistral.ai",
+            "openrouter.ai",
+            "api.minimax.cn",
+            "api.minimax.io",
+            "api.hunyuan.cloud.tencent.com",
+        )
+    )
+
+
 def _chat_with_fallback(
     system_prompt: str,
     text: str,
     label: str,
     providers: Sequence[ProviderRead] | None = None,
     config: AppSettings | None = None,
+    json_mode: bool = False,
 ) -> str:
     """优先本地 Ollama；不可用时退回设置页配置的官方厂商或环境变量兜底接入。"""
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": text},
     ]
+    ollama_payload: dict[str, Any] = {
+        "model": DEFAULT_MODEL,
+        "stream": False,
+        "messages": messages,
+    }
+    if json_mode:
+        ollama_payload["format"] = "json"
     try:
-        result = _chat_completion(
-            OLLAMA_CHAT_URL,
-            {"model": DEFAULT_MODEL, "stream": False, "messages": messages},
-        )
+        result = _chat_completion(OLLAMA_CHAT_URL, ollama_payload)
         if result:
             return result
     except (urllib.error.URLError, OSError, ValueError):
@@ -144,6 +170,8 @@ def _chat_with_fallback(
         if anthropic
         else {"model": model, "stream": False, "messages": messages}
     )
+    if json_mode and not anthropic and _supports_json_mode(base_url):
+        upstream["response_format"] = {"type": "json_object"}
     try:
         result = _chat_completion(url, upstream, headers)
         if result:
@@ -186,18 +214,19 @@ def _vision_completion(
     label: str,
     providers: Sequence[ProviderRead] | None = None,
     config: AppSettings | None = None,
+    json_mode: bool = False,
 ) -> str:
     """把图片与文字一起发给支持视觉的模型；本地 Ollama 不可用时回退官方厂商。"""
     data_url, mime, b64 = _image_parts(image)
+    ollama_payload: dict[str, Any] = {
+        "model": DEFAULT_MODEL,
+        "stream": False,
+        "messages": [{"role": "user", "content": user_prompt, "images": [b64]}],
+    }
+    if json_mode:
+        ollama_payload["format"] = "json"
     try:
-        result = _chat_completion(
-            OLLAMA_CHAT_URL,
-            {
-                "model": DEFAULT_MODEL,
-                "stream": False,
-                "messages": [{"role": "user", "content": user_prompt, "images": [b64]}],
-            },
-        )
+        result = _chat_completion(OLLAMA_CHAT_URL, ollama_payload)
         if result:
             return result
     except (urllib.error.URLError, OSError, ValueError):
@@ -250,6 +279,8 @@ def _vision_completion(
                 },
             ],
         }
+    if json_mode and not anthropic and _supports_json_mode(base_url):
+        upstream["response_format"] = {"type": "json_object"}
     try:
         result = _chat_completion(url, upstream, headers)
         if result:
@@ -545,6 +576,7 @@ def _plan_enhancement(
             "图片修复规划",
             providers,
             config,
+            json_mode=True,
         )
         return parse_enhance_plan(output)
     except Exception:  # noqa: BLE001 - 视觉模型不可用时改用文本规划或默认参数
@@ -556,6 +588,7 @@ def _plan_enhancement(
             "图片修复规划",
             providers,
             config,
+            json_mode=True,
         )
     except Exception:  # noqa: BLE001 - 模型不可用时仍可用默认本地工具处理
         return parse_enhance_plan("")

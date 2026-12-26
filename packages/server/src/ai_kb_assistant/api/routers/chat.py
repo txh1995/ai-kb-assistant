@@ -388,12 +388,16 @@ def _apply_deep_thinking(
     level: str = "",
 ) -> None:
     """按厂商/模型能力与推理档位附加推理参数；不支持的模型仍通过系统提示引导深入思考。"""
-    if not enabled:
-        return
     lowered_model = model.lower()
     lowered_base = base_url.lower()
+    depth_map = {"低": "low", "中": "high", "高": "high", "最高": "max"}
     effort_map = {"低": "low", "中": "medium", "高": "high", "最高": "high"}
     budget_map = {"低": 1024, "中": 2048, "高": 4096, "最高": 8192}
+    if not enabled:
+        # DeepSeek V4 默认开启思考模式，关闭时显式传入 disabled
+        if "api.deepseek.com" in lowered_base or "deepseek" in lowered_base:
+            upstream["thinking"] = {"type": "disabled"}
+        return
     effort = effort_map.get(level, "medium")
     budget = budget_map.get(level, 2048)
     if anthropic:
@@ -428,8 +432,79 @@ def _apply_deep_thinking(
         if re.search(r"glm-(?:4\.5|4\.6|5|z1)|thinking", lowered_model):
             upstream["thinking"] = {"type": "enabled"}
         return
-    # deepseek / 混元 / MiniMax 等厂商：推理模型本身会输出思考过程，普通模型依靠系统提示，
+    if "hunyuan.cloud.tencent.com" in lowered_base:
+        if re.search(r"t1|thinking|reason", lowered_model):
+            upstream["enable_thinking"] = True
+        return
+    if "api.mistral.ai" in lowered_base:
+        if "magistral" in lowered_model or "reason" in lowered_model:
+            upstream["reasoning_effort"] = effort
+        return
+    if "deepseek.com" in lowered_base:
+        upstream["thinking"] = {"type": "enabled"}
+        upstream["reasoning_effort"] = depth_map.get(level, "high")
+        return
+    # 混元 / MiniMax 等厂商：推理模型本身会输出思考过程，普通模型依靠系统提示，
     # 如需为其它厂商附加自定义推理参数，可通过 REASONING_EXTRA_PARAMS 配置 JSON
+
+
+def _is_deepseek_provider(base_url: str, name: str = "") -> bool:
+    lowered = base_url.lower()
+    return "api.deepseek.com" in lowered or "deepseek" in lowered or "deepseek" in name.lower()
+
+
+def _generate_session_title(
+    url: str,
+    headers: dict[str, str],
+    anthropic: bool,
+    model: str,
+    base_url: str,
+    question: str,
+    answer: str,
+) -> str:
+    """用当前模型生成简短会话标题；失败时返回空字符串由调用方忽略。"""
+    prompt = (
+        "请根据以下对话生成一个不超过 12 个汉字的中文标题，只输出标题文本，"
+        "不要加引号、标点或解释。\n"
+        f"用户：{question[:400]}\n助手：{answer[:400]}"
+    )
+    if anthropic:
+        payload: dict[str, Any] = {
+            "model": model,
+            "max_tokens": 64,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+    else:
+        payload = {
+            "model": model,
+            "stream": False,
+            "max_tokens": 64,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        if _is_deepseek_provider(base_url):
+            payload["thinking"] = {"type": "disabled"}
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", **headers},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        body = json.loads(response.read().decode("utf-8"))
+    if anthropic:
+        blocks = body.get("content")
+        text = "".join(
+            str(block.get("text", ""))
+            for block in blocks or []
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+    else:
+        choices = body.get("choices") or []
+        message = (choices[0].get("message") or {}) if choices else {}
+        text = str(message.get("content") or "")
+    title = re.sub(r"\s+", " ", text).strip().strip("\"'“”‘’《》[]【】")
+    title = title.rstrip("。.!！?？")
+    return title[:30]
 
 
 def _apply_max_output(
@@ -491,6 +566,49 @@ _STREAM_USAGE_HOSTS = (
 )
 
 
+def _iter_responses_upstream(
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+) -> Iterator[tuple[str, str, dict[str, Any] | None]]:
+    """解析 OpenAI Responses API 的 SSE 事件流，产出正文、思考、用量。"""
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", **headers},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=120) as response:
+        for raw in response:
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line or line.startswith(":") or not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                event = json.loads(data)
+            except ValueError:
+                continue
+            event_type = str(event.get("type") or "")
+            if event_type in ("response.output_text.delta", "response.text.delta"):
+                yield str(event.get("delta") or ""), "", None
+            elif event_type in (
+                "response.reasoning_summary_text.delta",
+                "response.reasoning_text.delta",
+            ):
+                yield "", str(event.get("delta") or ""), None
+            elif event_type == "response.completed":
+                response_body = event.get("response") or {}
+                usage = response_body.get("usage") or event.get("usage")
+                if usage:
+                    yield "", "", usage
+            elif event_type in ("response.failed", "error"):
+                error_body = (event.get("response") or {}).get("error") or event.get("error") or {}
+                message = error_body.get("message") if isinstance(error_body, dict) else str(error_body)
+                raise RuntimeError(str(message or "模型调用失败"))
+
+
 @router.post("/completions")
 def chat_completions(
     payload: ChatRequest,
@@ -526,6 +644,10 @@ def chat_completions(
     session_row.updated_at = utcnow()
     db.add(session_row)
     db.commit()
+    existing_message = db.exec(
+        select(Message).where(Message.session_id == session_row.id).limit(1)
+    ).first()
+    should_generate_title = existing_message is None and bool(payload.content.strip())
 
     attachment_text = _format_attachments(
         payload,
@@ -571,7 +693,25 @@ def chat_completions(
     )
     system_parts = ["请进行深入思考后作答。"] if reasoning_active else []
     search_context = ""
-    if payload.web_search:
+    lowered_chosen_base = chosen.baseUrl.lower()
+    deepseek_search = bool(payload.web_search) and _is_deepseek_provider(
+        chosen.baseUrl, chosen.name
+    )
+    openai_search = bool(payload.web_search) and "api.openai.com" in lowered_chosen_base
+    anthropic_search = bool(payload.web_search) and (
+        "api.anthropic.com" in lowered_chosen_base
+        and "claude" in model.lower()
+        and bool(re.search(r"claude-(?:3[.-]7|4|sonnet|opus)", model.lower()))
+    )
+    dashscope_search = bool(payload.web_search) and (
+        "dashscope" in lowered_chosen_base or "aliyuncs.com" in lowered_chosen_base
+    )
+    server_web_search = deepseek_search or openai_search or anthropic_search or dashscope_search
+    if server_web_search:
+        system_parts.append(
+            "你已具备服务端联网搜索能力，需要实时信息时请使用联网搜索并在回答中标注参考来源。"
+        )
+    elif payload.web_search:
         try:
             results = search_web(
                 payload.content,
@@ -608,7 +748,9 @@ def chat_completions(
 
     base_url = chosen.baseUrl.rstrip("/")
     api_key = chosen.apiKey or (config.official_api_key if chosen.type == "official" else "ollama")
-    url, headers, anthropic = chat_endpoint(base_url, api_key)
+    chat_url, headers, anthropic = chat_endpoint(base_url, api_key)
+    url = chat_url
+    responses_mode = openai_search and not anthropic
     if anthropic:
         upstream: dict[str, Any] = {
             "model": model,
@@ -618,6 +760,22 @@ def chat_completions(
         }
         if system_parts:
             upstream["system"] = "\n".join(system_parts)
+        if anthropic_search:
+            upstream["tools"] = [
+                {"type": "web_search_20250305", "name": "web_search", "max_uses": 5}
+            ]
+    elif responses_mode:
+        url = f"{base_url}/responses"
+        input_items: list[dict[str, Any]] = []
+        if system_parts:
+            input_items.append({"role": "system", "content": "\n".join(system_parts)})
+        input_items.extend(messages)
+        upstream = {
+            "model": model,
+            "stream": True,
+            "input": input_items,
+            "tools": [{"type": "web_search"}],
+        }
     else:
         upstream = {
             "model": model,
@@ -629,6 +787,8 @@ def chat_completions(
         }
         if chosen.type == "official" and any(host in base_url.lower() for host in _STREAM_USAGE_HOSTS):
             upstream["stream_options"] = {"include_usage": True}
+        if dashscope_search:
+            upstream["enable_search"] = True
     _apply_max_output(upstream, model, anthropic, config.max_output_tokens)
     _apply_deep_thinking(
         upstream,
@@ -641,6 +801,23 @@ def chat_completions(
     )
     if reasoning_active:
         _apply_reasoning_extra(upstream, config)
+    if deepseek_search:
+        existing_tools = list(upstream.get("tools") or [])
+        existing_tools.extend(
+            [
+                {"type": "deepseek_web_search"},
+                {"type": "deepseek_read_url"},
+            ]
+        )
+        upstream["tools"] = existing_tools
+    if responses_mode:
+        if "reasoning_effort" in upstream:
+            upstream["reasoning"] = {"effort": upstream.pop("reasoning_effort")}
+        if "max_completion_tokens" in upstream:
+            upstream["max_output_tokens"] = upstream.pop("max_completion_tokens")
+        if "max_tokens" in upstream:
+            upstream["max_output_tokens"] = upstream.pop("max_tokens")
+        upstream.pop("stream_options", None)
     provider_id = chosen.id
     provider_type = chosen.type
 
@@ -653,7 +830,12 @@ def chat_completions(
         try:
             if not base_url or (provider_type == "official" and not api_key):
                 raise RuntimeError("未配置该提供方的 API 地址或 API Key")
-            for text, thought, chunk_usage in _iter_upstream(url, headers, upstream, anthropic):
+            stream_events = (
+                _iter_responses_upstream(url, headers, upstream)
+                if responses_mode
+                else _iter_upstream(url, headers, upstream, anthropic)
+            )
+            for text, thought, chunk_usage in stream_events:
                 with _stop_lock:
                     stopped = session_id in _stopped_sessions
                 if stopped:
@@ -702,7 +884,33 @@ def chat_completions(
                     completion,
                     amount=_estimate_amount(config, prompt, completion),
                 )
-        yield _sse({"type": "done", "usage": usage})
+        generated_title = ""
+        if (
+            should_generate_title
+            and provider_type == "official"
+            and content.strip()
+            and not error_message
+        ):
+            try:
+                generated_title = _generate_session_title(
+                    chat_url,
+                    headers,
+                    anthropic,
+                    model,
+                    base_url,
+                    payload.content,
+                    content,
+                )
+            except Exception:  # noqa: BLE001 - 标题生成失败不影响对话结果
+                generated_title = ""
+            if generated_title:
+                with DBSession(engine) as title_db:
+                    title_row = title_db.get(SessionModel, session_id)
+                    if title_row:
+                        title_row.title = generated_title
+                        title_db.add(title_row)
+                        title_db.commit()
+        yield _sse({"type": "done", "usage": usage, "title": generated_title or None})
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 

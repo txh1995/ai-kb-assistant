@@ -958,7 +958,24 @@ class SessionAndChatTestCase(unittest.TestCase):
             False,
             True,
         )
-        self.assertEqual(plain_payload, {"model": "deepseek-chat"})
+        self.assertEqual(
+            plain_payload,
+            {
+                "model": "deepseek-chat",
+                "thinking": {"type": "enabled"},
+                "reasoning_effort": "high",
+            },
+        )
+        disabled_payload: dict[str, object] = {"model": "deepseek-flash"}
+        chat_router._apply_deep_thinking(
+            disabled_payload,
+            "https://api.deepseek.com",
+            "official",
+            "deepseek-flash",
+            False,
+            False,
+        )
+        self.assertEqual(disabled_payload["thinking"], {"type": "disabled"})
 
         high_payload: dict[str, object] = {"model": "o3-mini"}
         chat_router._apply_deep_thinking(
@@ -1028,6 +1045,146 @@ class SessionAndChatTestCase(unittest.TestCase):
         ]
         trimmed = chat_router._trim_history(messages, 1000)
         self.assertEqual([item["content"][0] for item in trimmed], ["b", "c"])
+
+    def test_deepseek_web_search_uses_server_tools(self) -> None:
+        save_settings(
+            self.session,
+            SettingsWrite(
+                general={
+                    "providers": [
+                        {
+                            "id": "p-deepseek",
+                            "type": "official",
+                            "name": "DeepSeek",
+                            "baseUrl": "https://api.deepseek.com",
+                            "model": "deepseek-flash",
+                            "apiKey": "sk-test",
+                        }
+                    ]
+                },
+                model={
+                    "model": "deepseek-flash",
+                    "reasoningLevel": "",
+                    "configs": [{"id": "m1", "model": "deepseek-flash", "reasoningLevel": ""}],
+                },
+                shortcuts=[],
+            ),
+            PASSPHRASE,
+        )
+        with (
+            patch.object(chat_router, "engine", self.engine),
+            patch.object(chat_router, "search_web") as local_search,
+            patch.object(
+                chat_router,
+                "_iter_upstream",
+                return_value=iter([("回答", "", None)]),
+            ) as upstream,
+            patch.object(chat_router, "_generate_session_title", return_value=""),
+        ):
+            response = chat_router.chat_completions(
+                ChatRequest(
+                    content="今天有什么新闻",
+                    web_search=True,
+                    model="deepseek-flash",
+                    provider="official",
+                ),
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+            asyncio.run(self._collect(response.body_iterator))
+        local_search.assert_not_called()
+        payload = upstream.call_args.args[2]
+        self.assertIn({"type": "deepseek_web_search"}, payload["tools"])
+        self.assertIn({"type": "deepseek_read_url"}, payload["tools"])
+        self.assertEqual(payload["thinking"], {"type": "disabled"})
+
+    def test_openai_web_search_uses_responses_api(self) -> None:
+        save_settings(
+            self.session,
+            SettingsWrite(
+                general={
+                    "providers": [
+                        {
+                            "id": "p-openai",
+                            "type": "official",
+                            "name": "OpenAI",
+                            "baseUrl": "https://api.openai.com/v1",
+                            "model": "gpt-4o-mini",
+                            "apiKey": "sk-test",
+                        }
+                    ]
+                },
+                model={
+                    "model": "gpt-4o-mini",
+                    "reasoningLevel": "",
+                    "configs": [{"id": "m1", "model": "gpt-4o-mini", "reasoningLevel": ""}],
+                },
+                shortcuts=[],
+            ),
+            PASSPHRASE,
+        )
+        with (
+            patch.object(chat_router, "engine", self.engine),
+            patch.object(chat_router, "search_web") as local_search,
+            patch.object(
+                chat_router,
+                "_iter_responses_upstream",
+                return_value=iter([("回答", "", None)]),
+            ) as responses_stream,
+            patch.object(chat_router, "_generate_session_title", return_value=""),
+        ):
+            response = chat_router.chat_completions(
+                ChatRequest(
+                    content="最新消息",
+                    web_search=True,
+                    model="gpt-4o-mini",
+                    provider="official",
+                ),
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+            asyncio.run(self._collect(response.body_iterator))
+        local_search.assert_not_called()
+        url = responses_stream.call_args.args[0]
+        payload = responses_stream.call_args.args[2]
+        self.assertTrue(url.endswith("/responses"))
+        self.assertIn({"type": "web_search"}, payload["tools"])
+        self.assertIn("input", payload)
+
+    def test_iter_responses_upstream_parses_text_and_usage(self) -> None:
+        import json as json_module
+
+        class FakeResponse:
+            def __enter__(self) -> "FakeResponse":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def __iter__(self):
+                events = [
+                    {"type": "response.output_text.delta", "delta": "你好"},
+                    {"type": "response.reasoning_summary_text.delta", "delta": "思考"},
+                    {
+                        "type": "response.completed",
+                        "response": {"usage": {"input_tokens": 3, "output_tokens": 4}},
+                    },
+                ]
+                for event in events:
+                    yield (f"data: {json_module.dumps(event)}\n").encode("utf-8")
+                yield b"data: [DONE]\n"
+
+        with patch.object(
+            chat_router.urllib.request, "urlopen", return_value=FakeResponse()
+        ):
+            chunks = list(
+                chat_router._iter_responses_upstream(
+                    "https://api.openai.com/v1/responses", {}, {"model": "gpt-4o-mini"}
+                )
+            )
+        self.assertEqual(chunks[0], ("你好", "", None))
+        self.assertEqual(chunks[1], ("", "思考", None))
+        self.assertEqual(chunks[2][2], {"input_tokens": 3, "output_tokens": 4})
 
 
 class WebSearchParseTestCase(unittest.TestCase):
@@ -1208,7 +1365,7 @@ class DocumentParsingProviderTestCase(unittest.TestCase):
         self.assertEqual(text, "解析后的文档正文")
         upload.assert_called_once()
         self.assertEqual(upload.call_args.args[0], "https://api.deepseek.com/files")
-        self.assertIn(("purpose", "text_recognition"), upload.call_args.args[2])
+        self.assertIn(("purpose", "rich_layout_recognition"), upload.call_args.args[2])
         self.assertEqual(
             post.call_args.args[0], "https://api.deepseek.com/chat/completions"
         )

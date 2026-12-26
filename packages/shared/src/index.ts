@@ -52,7 +52,11 @@ export type StreamEvent =
   | { type: 'delta'; text: string }
   | { type: 'reasoning'; text: string }
   | { type: 'error'; code: string; message: string }
-  | { type: 'done'; usage?: { promptTokens?: number; completionTokens?: number } };
+  | {
+      type: 'done';
+      usage?: { promptTokens?: number; completionTokens?: number };
+      title?: string | null;
+    };
 
 export interface ApiError {
   code: string;

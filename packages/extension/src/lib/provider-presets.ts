@@ -44,7 +44,7 @@ export const CLOUD_PROVIDER_PRESETS: ProviderPreset[] = [
     name: 'DeepSeek',
     type: 'official',
     baseUrl: 'https://api.deepseek.com',
-    model: 'deepseek-chat',
+    model: 'deepseek-flash',
     iconKey: 'deepseek',
   },
   {

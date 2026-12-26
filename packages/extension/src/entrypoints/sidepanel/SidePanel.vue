@@ -961,6 +961,9 @@ async function send() {
           case 'done':
             aiMsg.status = 'done';
             streaming.value = false;
+            if (event.title && currentSession.value) {
+              currentSession.value = { ...currentSession.value, title: event.title };
+            }
             break;
         }
         void scrollToBottom();

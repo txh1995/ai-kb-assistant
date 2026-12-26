@@ -92,6 +92,27 @@ def _mark_sensitive(step: BrowserStep, element_text: str) -> None:
         step.sensitive = True
 
 
+def _supports_json_mode(base_url: str) -> bool:
+    lowered = base_url.lower()
+    return any(
+        host in lowered
+        for host in (
+            "api.openai.com",
+            "api.deepseek.com",
+            "dashscope.aliyuncs.com",
+            "api.moonshot.cn",
+            "open.bigmodel.cn",
+            "ark.cn-beijing.volces.com",
+            "api.x.ai",
+            "api.mistral.ai",
+            "openrouter.ai",
+            "api.minimax.cn",
+            "api.minimax.io",
+            "api.hunyuan.cloud.tencent.com",
+        )
+    )
+
+
 def _build_prompt(payload: BrowserPlanRequest) -> tuple[str, str]:
     page = payload.page
     elements = page.elements[:MAX_PROMPT_ELEMENTS]
@@ -162,6 +183,8 @@ def plan_browser_task(
             ],
         }
     )
+    if not anthropic and _supports_json_mode(base_url):
+        upstream["response_format"] = {"type": "json_object"}
     try:
         content = _complete(url, headers, upstream)
         data = _extract_json(content)
