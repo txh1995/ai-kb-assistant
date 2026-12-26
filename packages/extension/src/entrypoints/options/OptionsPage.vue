@@ -1048,6 +1048,36 @@ const shortcutLabels: Record<string, string> = {
               <div class="document-mode-row stacked">
                 <span class="switch-label">
                   <span class="feature-name">
+                    <strong>图片服务提供商</strong>
+                    <span
+                      class="feature-tip"
+                      v-tooltip="'选择已配置的 API 接入作为图片重绘服务，可复用其地址与密钥；自动识别会按模型名或环境变量选择'"
+                      tabindex="0"
+                      aria-label="图片服务提供商说明"
+                    >
+                      <AppIcon name="info" :size="13" />
+                    </span>
+                  </span>
+                </span>
+                <select
+                  v-model="settings.general.imageProviderId"
+                  class="billing-select"
+                  aria-label="图片服务提供商"
+                  @change="void persistCurrentSettings()"
+                >
+                  <option value="">自动识别</option>
+                  <option
+                    v-for="provider in settings.general.providers"
+                    :key="provider.id"
+                    :value="provider.id"
+                  >
+                    {{ provider.name || provider.baseUrl || '未命名提供商' }}
+                  </option>
+                </select>
+              </div>
+              <div class="document-mode-row stacked">
+                <span class="switch-label">
+                  <span class="feature-name">
                     <strong>图片重绘模型</strong>
                     <span
                       class="feature-tip"

@@ -1367,6 +1367,8 @@ class DocumentParsingProviderTestCase(unittest.TestCase):
                     ],
                     "documentParsingMode": "local",
                     "documentRichLayout": False,
+                    "imageModel": "gpt-image-1",
+                    "imageProviderId": "p1",
                 },
                 model={
                     "model": "deepseek-chat",
@@ -1380,10 +1382,14 @@ class DocumentParsingProviderTestCase(unittest.TestCase):
         loaded = load_settings(self.session, PASSPHRASE)
         self.assertEqual(loaded.general.documentParsingMode, "local")
         self.assertFalse(loaded.general.documentRichLayout)
+        self.assertEqual(loaded.general.imageModel, "gpt-image-1")
+        self.assertEqual(loaded.general.imageProviderId, "p1")
         reset_settings(self.session, PASSPHRASE, "general")
         reset_loaded = load_settings(self.session, PASSPHRASE)
         self.assertEqual(reset_loaded.general.documentParsingMode, "auto")
         self.assertTrue(reset_loaded.general.documentRichLayout)
+        self.assertEqual(reset_loaded.general.imageModel, "")
+        self.assertEqual(reset_loaded.general.imageProviderId, "")
 
     def test_native_document_supported_by_vendor_and_extension(self) -> None:
         from ai_kb_assistant.core.document_parsing import native_document_supported
@@ -1899,6 +1905,70 @@ class ImageEnhanceTestCase(unittest.TestCase):
             ),
             "",
         )
+
+    def test_image_model_resolution_uses_preferred_provider(self) -> None:
+        providers = [
+            ProviderRead(
+                id="p-deepseek",
+                type="official",
+                name="DeepSeek",
+                baseUrl="https://api.deepseek.com",
+                model="deepseek-flash",
+                apiKey="sk-ds",
+            ),
+            ProviderRead(
+                id="p-image",
+                type="official",
+                name="Image Service",
+                baseUrl="https://images.example.com/v1",
+                model="gpt-image-1",
+                apiKey="sk-img",
+            ),
+        ]
+        endpoint = tools_router._resolve_image_endpoint(
+            providers,
+            ServerSettings(api_token=PASSPHRASE),
+            "gpt-image-1",
+            preferred_provider_id="p-image",
+        )
+        self.assertEqual(endpoint, ("https://images.example.com/v1", "sk-img"))
+
+    def test_enhance_image_uses_local_ai_super_resolution_when_available(self) -> None:
+        import io
+
+        from PIL import Image
+
+        from ai_kb_assistant.core import image_tools
+
+        source = io.BytesIO()
+        Image.new("RGB", (64, 48), (80, 120, 160)).save(source, format="PNG")
+        sr_buffer = io.BytesIO()
+        Image.new("RGB", (128, 96), (100, 140, 180)).save(sr_buffer, format="PNG")
+        with patch.object(
+            image_tools,
+            "super_resolve_local",
+            return_value=(sr_buffer.getvalue(), 128, 96),
+        ) as sr:
+            data, width, height = image_tools.enhance_image(
+                source.getvalue(), scale=2, use_local_ai=True
+            )
+        sr.assert_called_once()
+        self.assertEqual((width, height), (128, 96))
+        with Image.open(io.BytesIO(data)) as output:
+            self.assertEqual(output.size, (128, 96))
+            self.assertEqual(output.format, "PNG")
+
+    def test_super_resolution_skips_tiny_images_without_download(self) -> None:
+        import io
+
+        from PIL import Image
+
+        from ai_kb_assistant.core import super_resolution
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (20, 10), (10, 10, 10)).save(buffer, format="PNG")
+        result = super_resolution.super_resolve_local(buffer.getvalue())
+        self.assertIsNone(result)
 
     def test_image_enhance_falls_back_to_default_plan_without_model(self) -> None:
         with (

@@ -6,6 +6,7 @@
 
 import base64
 import json
+import logging
 import mimetypes
 import time
 import urllib.error
@@ -17,6 +18,8 @@ from typing import Any
 from ..config import Settings
 from ..schemas.settings import ProviderRead
 from .documents import extract_document_text
+
+logger = logging.getLogger(__name__)
 
 PARSE_PROMPT = (
     "请完整提取并转写文档的全部内容，保持原有标题、段落、列表和表格顺序，输出 Markdown；"
@@ -607,7 +610,10 @@ def parse_document_with_provider(
             )  # type: ignore[arg-type]
         else:
             text = adapter(provider, config, filename, mime, raw)  # type: ignore[arg-type]
-    except Exception:  # noqa: BLE001 - 厂商解析失败时统一回退本地解析
+    except Exception as exc:  # noqa: BLE001 - 厂商解析失败时记录原因并回退本地解析
+        logger.warning(
+            "native document parsing failed vendor=%s file=%s: %s", vendor, filename, exc
+        )
         return None
     text = (text or "").strip()
     return text[:60000] if text else None

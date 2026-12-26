@@ -5,6 +5,8 @@ import json
 
 from PIL import Image, ImageDraw, ImageFilter, UnidentifiedImageError
 
+from .super_resolution import super_resolve_local
+
 MAX_SOURCE_PIXELS = 40_000_000
 DEFAULT_SCALE = 3
 MIN_SCALE = 2
@@ -225,8 +227,11 @@ def enhance_image(
     watermark: tuple[float, float, float, float]
     | list[tuple[float, float, float, float]]
     | None = None,
+    use_local_ai: bool = False,
+    sr_model_path: str | None = None,
+    sr_model_url: str | None = None,
 ) -> tuple[bytes, int, int]:
-    """增加分辨率并输出清晰度更好的 PNG：去水印、轻度锐化，避免过度模糊。"""
+    """增加分辨率并输出清晰度更好的 PNG：优先本地 AI 超分，失败回退传统放大。"""
     scale = max(MIN_SCALE, min(MAX_SCALE, scale))
     try:
         with Image.open(io.BytesIO(image_bytes)) as source:
@@ -248,9 +253,32 @@ def enhance_image(
                 source = _inpaint_watermarks(source, boxes)
             if denoise:
                 source = source.filter(ImageFilter.SMOOTH)
-            target = source.resize(
-                (width * scale, height * scale), Image.Resampling.LANCZOS
-            )
+
+            target: Image.Image | None = None
+            target_size = (width * scale, height * scale)
+            if use_local_ai:
+                cleaned = io.BytesIO()
+                source.save(cleaned, format="PNG")
+                sr_result = super_resolve_local(
+                    cleaned.getvalue(), model_path=sr_model_path, model_url=sr_model_url
+                )
+                if sr_result is not None:
+                    sr_bytes, sr_width, sr_height = sr_result
+                    if sr_width >= width * 2 and sr_height >= height * 2:
+                        try:
+                            sr_image = Image.open(io.BytesIO(sr_bytes))
+                            sr_image.load()
+                            if sr_image.mode not in ("RGB", "RGBA"):
+                                sr_image = sr_image.convert("RGB")
+                            if sr_image.size != target_size:
+                                sr_image = sr_image.resize(
+                                    target_size, Image.Resampling.LANCZOS
+                                )
+                            target = sr_image
+                        except UnidentifiedImageError:
+                            target = None
+            if target is None:
+                target = source.resize(target_size, Image.Resampling.LANCZOS)
             if sharpen:
                 target = target.filter(
                     ImageFilter.UnsharpMask(radius=1.1, percent=125, threshold=3)

@@ -110,6 +110,7 @@ def load_settings(session: Session, passphrase: str) -> SettingsRead:
         _get_setting(session, "document_rich_layout") or "true"
     ).lower() == "true"
     image_model = _get_setting(session, "image_model") or ""
+    image_provider_id = _get_setting(session, "image_provider_id") or ""
     theme_value = _get_setting(session, "theme") or Theme.light.value
     model_json = _get_setting(session, "model")
     model = (
@@ -142,6 +143,7 @@ def load_settings(session: Session, passphrase: str) -> SettingsRead:
             documentParsingMode=document_parsing_mode,
             documentRichLayout=document_rich_layout,
             imageModel=image_model,
+            imageProviderId=image_provider_id,
         ),
         model=model,
         shortcuts=shortcuts,
@@ -195,6 +197,7 @@ def save_settings(session: Session, payload: SettingsWrite, passphrase: str) -> 
     _set_setting(session, "document_parsing_mode", payload.general.documentParsingMode)
     _set_setting(session, "document_rich_layout", str(payload.general.documentRichLayout).lower())
     _set_setting(session, "image_model", payload.general.imageModel.strip())
+    _set_setting(session, "image_provider_id", payload.general.imageProviderId.strip())
     _set_setting(session, "theme", payload.theme.value)
     _set_setting(session, "model", payload.model.model_dump_json())
     session.commit()
@@ -223,6 +226,7 @@ def reset_settings(
         _set_setting(session, "document_parsing_mode", "auto")
         _set_setting(session, "document_rich_layout", "true")
         _set_setting(session, "image_model", "")
+        _set_setting(session, "image_provider_id", "")
     if scope in (None, "model"):
         _set_setting(session, "model", DEFAULT_MODEL.model_dump_json())
     if scope in (None, "shortcuts"):
@@ -273,6 +277,7 @@ def add_provider(
                 "documentParsingMode": current.general.documentParsingMode,
                 "documentRichLayout": current.general.documentRichLayout,
                 "imageModel": current.general.imageModel,
+                "imageProviderId": current.general.imageProviderId,
             },
             model=current.model.model_dump(),
             shortcuts=current.shortcuts,

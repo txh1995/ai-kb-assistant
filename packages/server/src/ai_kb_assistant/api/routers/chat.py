@@ -567,6 +567,28 @@ def _reasoning_extra_keys(config: Settings) -> set[str]:
     return {str(key) for key in extra} if isinstance(extra, dict) else set()
 
 
+def _format_http_error(exc: urllib.error.HTTPError) -> str:
+    """读取厂商错误响应体中的错误信息，便于定位参数兼容性问题。"""
+    detail = ""
+    try:
+        raw = exc.read().decode("utf-8", errors="replace").strip()
+    except Exception:  # noqa: BLE001
+        raw = ""
+    if raw:
+        try:
+            body = json.loads(raw)
+            error_obj = body.get("error") if isinstance(body, dict) else None
+            if isinstance(error_obj, dict):
+                detail = str(error_obj.get("message") or error_obj.get("code") or "").strip()
+            elif isinstance(body, dict):
+                detail = str(body.get("message") or body.get("detail") or "").strip()
+            if not detail:
+                detail = raw[:200]
+        except ValueError:
+            detail = raw[:200]
+    return f"{exc}：{detail}" if detail else str(exc)
+
+
 def _strip_reasoning_params(payload: dict[str, Any], extra_keys: set[str]) -> dict[str, Any]:
     """构造去掉厂商推理参数的降级请求，用于不支持参数的模型重试。"""
     keys = {
@@ -1075,7 +1097,11 @@ def chat_completions(
                     raise
         except (urllib.error.URLError, OSError, ValueError, RuntimeError) as exc:
             result_status = "error"
-            error_message = str(exc)
+            error_message = (
+                _format_http_error(exc)
+                if isinstance(exc, urllib.error.HTTPError)
+                else str(exc)
+            )
             yield _sse({"type": "error", "code": "MODEL_UNAVAILABLE", "message": error_message})
 
         with DBSession(engine) as stream_db:

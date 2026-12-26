@@ -61,6 +61,7 @@ class GeneralSettingsRead(BaseModel):
     documentParsingMode: Literal["local", "auto", "api"] = "auto"
     documentRichLayout: bool = True
     imageModel: str = ""
+    imageProviderId: str = ""
 
 
 class GeneralSettingsWrite(BaseModel):
@@ -70,6 +71,7 @@ class GeneralSettingsWrite(BaseModel):
     documentParsingMode: Literal["local", "auto", "api"] = "auto"
     documentRichLayout: bool = True
     imageModel: str = ""
+    imageProviderId: str = ""
 
 
 class ModelConfigRead(BaseModel):

@@ -674,8 +674,9 @@ def _resolve_image_endpoint(
     providers: Sequence[ProviderRead] | None,
     config: AppSettings,
     image_model: str,
+    preferred_provider_id: str = "",
 ) -> tuple[str, str] | None:
-    """解析图片模型使用的服务地址与 Key，支持独立图片服务配置。"""
+    """解析图片模型使用的服务地址与 Key，支持独立图片服务与指定提供商。"""
     if config.official_image_base_url and (
         config.official_image_api_key or config.official_api_key
     ):
@@ -684,6 +685,17 @@ def _resolve_image_endpoint(
             config.official_image_api_key or config.official_api_key or "",
         )
     candidates = list(providers or [])
+    if preferred_provider_id:
+        preferred = next(
+            (item for item in candidates if item.id == preferred_provider_id), None
+        )
+        if preferred is not None and preferred.baseUrl and (
+            preferred.apiKey or config.official_api_key
+        ):
+            return (
+                preferred.baseUrl.rstrip("/"),
+                preferred.apiKey or config.official_api_key or "",
+            )
     lowered_model = image_model.lower()
     if lowered_model.startswith(("gpt-image", "dall-e")):
         preferred = next(
@@ -745,13 +757,16 @@ def _regenerate_with_model(
     providers: Sequence[ProviderRead] | None,
     config: AppSettings | None,
     image_model_override: str = "",
+    image_provider_override: str = "",
 ) -> bytes | None:
     """用支持图像重绘的模型读取内容后重新生成高清无水印图片；不支持时返回 None。"""
     cfg = config if isinstance(config, AppSettings) else get_settings()
     image_model = _pick_image_model(payload, providers, cfg, image_model_override)
     if not image_model:
         return None
-    endpoint = _resolve_image_endpoint(providers, cfg, image_model)
+    endpoint = _resolve_image_endpoint(
+        providers, cfg, image_model, image_provider_override
+    )
     if endpoint is None:
         return None
     base_url, api_key = endpoint
@@ -827,11 +842,15 @@ def image_enhance(
     """模型读取图片内容后重绘或本地工具处理，输出高分辨率无水印 PNG。"""
     providers, cfg = _official_context(db, config)
     db_image_model = ""
+    db_image_provider = ""
     if isinstance(db, DBSession) and isinstance(config, AppSettings):
         try:
-            db_image_model = load_settings(db, cfg.api_token).general.imageModel
+            db_general = load_settings(db, cfg.api_token).general
+            db_image_model = db_general.imageModel
+            db_image_provider = db_general.imageProviderId
         except Exception:  # noqa: BLE001 - 读取设置失败时使用环境变量配置
             db_image_model = ""
+            db_image_provider = ""
     prompt = (payload.prompt or "").strip() or DEFAULT_ENHANCE_PROMPT
     try:
         image_bytes, mime = _load_image_bytes(payload.image)
@@ -856,6 +875,7 @@ def image_enhance(
             providers,
             cfg,
             image_model_override=db_image_model,
+            image_provider_override=db_image_provider,
         )
         if regenerated is not None:
             enhanced, width, height = finalize_generated_image(
@@ -880,6 +900,9 @@ def image_enhance(
                 sharpen=bool(plan["sharpen"]),
                 denoise=bool(plan.get("denoise", False)),
                 watermark=watermarks or None,
+                use_local_ai=True,
+                sr_model_path=cfg.local_sr_model_path,
+                sr_model_url=cfg.local_sr_model_url,
             )
     except ValueError as exc:
         raise api_error(

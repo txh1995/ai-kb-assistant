@@ -622,6 +622,11 @@ export interface components {
              * @default
              */
             imageModel: string;
+            /**
+             * Imageproviderid
+             * @default
+             */
+            imageProviderId: string;
         };
         /** GeneralSettingsWrite */
         GeneralSettingsWrite: {
@@ -653,6 +658,11 @@ export interface components {
              * @default
              */
             imageModel: string;
+            /**
+             * Imageproviderid
+             * @default
+             */
+            imageProviderId: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {

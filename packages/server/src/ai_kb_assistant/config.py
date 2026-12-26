@@ -74,6 +74,16 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("SEARCH_API_KEY", "search_api_key"),
         description="Tavily 或 SerpAPI 的搜索 API Key",
     )
+    local_sr_model_path: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("LOCAL_SR_MODEL_PATH", "local_sr_model_path"),
+        description="本地 AI 超分 ONNX 模型路径；未配置时使用 data/models/espcn_x2_T9.onnx",
+    )
+    local_sr_model_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("LOCAL_SR_MODEL_URL", "local_sr_model_url"),
+        description="本地 AI 超分 ONNX 模型下载地址；文件不存在时自动下载",
+    )
     reasoning_extra_params: str | None = Field(
         default=None,
         validation_alias=AliasChoices("REASONING_EXTRA_PARAMS", "reasoning_extra_params"),

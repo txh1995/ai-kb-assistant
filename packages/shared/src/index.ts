@@ -99,6 +99,7 @@ export interface GeneralSettings {
   documentParsingMode?: DocumentParsingMode;
   documentRichLayout?: boolean;
   imageModel?: string;
+  imageProviderId?: string;
 }
 
 export interface ModelConfig {
