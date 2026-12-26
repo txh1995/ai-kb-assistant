@@ -39,34 +39,59 @@ export default defineBackground(() => {
     };
   }
 
-  /** 根据“划词辅助助手 / 划词翻译”开关重建右键菜单，确保菜单项状态始终一致。 */
-  function syncSelectionMenu(flags: SelectionMenuFlags) {
-    browser.contextMenus.removeAll(() => {
-      if (flags.add) {
-        browser.contextMenus.create({
-          id: ADD_SELECTION_MENU_ID,
-          title: ADD_SELECTION_MENU_TITLE,
-          contexts: ['selection'],
-        });
-      }
-      if (flags.translate) {
-        browser.contextMenus.create({
-          id: TRANSLATE_SELECTION_MENU_ID,
-          title: TRANSLATE_SELECTION_MENU_TITLE,
-          contexts: ['selection'],
-        });
-      }
-      browser.contextMenus.create({
-        id: IMAGE_ENHANCE_MENU_ID,
-        title: IMAGE_ENHANCE_MENU_TITLE,
-        contexts: ['image'],
+  function createContextMenu(props: Browser.contextMenus.CreateProperties) {
+    try {
+      browser.contextMenus.create(props, () => {
+        // 读取 lastError 避免 Chrome 把重复菜单等错误作为未检查错误抛出
+        void browser.runtime.lastError;
       });
-    });
+    } catch {
+      // 忽略菜单创建异常，避免影响其它事件处理
+    }
+  }
+
+  let menuSyncQueue: Promise<void> = Promise.resolve();
+
+  /** 根据“划词辅助助手 / 划词翻译”开关重建右键菜单，串行化避免并发 removeAll/create 导致重复 id。 */
+  function syncSelectionMenu(flags: SelectionMenuFlags): Promise<void> {
+    menuSyncQueue = menuSyncQueue
+      .then(
+        () =>
+          new Promise<void>((resolve) => {
+            browser.contextMenus.removeAll(() => {
+              void browser.runtime.lastError;
+              if (flags.add) {
+                createContextMenu({
+                  id: ADD_SELECTION_MENU_ID,
+                  title: ADD_SELECTION_MENU_TITLE,
+                  contexts: ['selection'],
+                });
+              }
+              if (flags.translate) {
+                createContextMenu({
+                  id: TRANSLATE_SELECTION_MENU_ID,
+                  title: TRANSLATE_SELECTION_MENU_TITLE,
+                  contexts: ['selection'],
+                });
+              }
+              createContextMenu({
+                id: IMAGE_ENHANCE_MENU_ID,
+                title: IMAGE_ENHANCE_MENU_TITLE,
+                contexts: ['image'],
+              });
+              resolve();
+            });
+          }),
+      )
+      .catch(() => undefined);
+    return menuSyncQueue;
   }
 
   async function refreshSelectionMenu() {
     const stored = await browser.storage.local.get('settings');
-    syncSelectionMenu(readSelectionMenuFlags(stored.settings as SelectionSettings | undefined));
+    await syncSelectionMenu(
+      readSelectionMenuFlags(stored.settings as SelectionSettings | undefined),
+    );
   }
 
   function openSidePanelForTab(tab?: Browser.tabs.Tab) {
@@ -160,18 +185,12 @@ export default defineBackground(() => {
   });
 
   void refreshSelectionMenu();
-  browser.runtime.onInstalled.addListener(() => {
-    void refreshSelectionMenu();
-  });
-  browser.runtime.onStartup.addListener(() => {
-    void refreshSelectionMenu();
-  });
   browser.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes.settings) return;
     const oldFlags = readSelectionMenuFlags(changes.settings.oldValue as SelectionSettings | undefined);
     const newFlags = readSelectionMenuFlags(changes.settings.newValue as SelectionSettings | undefined);
     if (oldFlags.add !== newFlags.add || oldFlags.translate !== newFlags.translate) {
-      syncSelectionMenu(newFlags);
+      void syncSelectionMenu(newFlags);
     }
   });
 

@@ -59,19 +59,38 @@ jobs:
       - name: Package server source
         shell: bash
         run: |
-          mkdir -p release/server
-          cp -r packages/server/src release/server/
-          mkdir -p release/server/packages/server
-          mv release/server/src release/server/packages/server/
+          VERSION="${GITHUB_REF_NAME#v}"
+          rm -rf release/server ai-kb-assistant-server-*.zip
+          mkdir -p release/server/packages/server release/server/scripts release/server/data
+          # 仅按白名单复制源码与配置模板，不包含本地 .env、数据库、虚拟环境和聊天/密钥数据
+          cp -r packages/server/src release/server/packages/server/src
           cp packages/server/pyproject.toml packages/server/uv.lock packages/server/README.md packages/server/.env.example release/server/packages/server/
-          mkdir -p release/server/scripts
-          cp -r scripts/. release/server/scripts/
+          cp scripts/start-server.bat scripts/start-server.sh release/server/scripts/
           if [ -f .python-version ]; then cp .python-version release/server/.python-version; fi
           cp packages/server/README.md release/server/README.md
-          mkdir -p release/server/data
           touch release/server/data/.gitkeep
+          find release/server -type d \( -name "__pycache__" -o -name ".venv" -o -name ".git" -o -name "node_modules" \) -prune -exec rm -rf {} +
+          find release/server -type f \( -name "*.pyc" -o -name "*.db" -o -name "*.sqlite" -o -name "*.sqlite3" -o -name ".env" \) -delete
+          if find release/server \( -name ".env" -o -name "*.db" -o -name "*.sqlite*" -o -name ".venv" -o -name "node_modules" \) | grep -q .; then
+            echo "::error::发布包中检测到本地数据或敏感文件"
+            exit 1
+          fi
+          if [ "$(find release/server/data -type f | sort)" != "release/server/data/.gitkeep" ]; then
+            echo "::error::发布包 data 目录包含非空本地数据"
+            exit 1
+          fi
           cd release/server
-          zip -r "../../ai-kb-assistant-server-${GITHUB_REF_NAME#v}.zip" . -x "*.pyc" -x "*__pycache__*"
+          zip -r "../../ai-kb-assistant-server-${VERSION}.zip" .
+          cd ../..
+          if unzip -Z1 "ai-kb-assistant-server-${VERSION}.zip" | grep -Eq '(^|/)\.env$|\.(db|sqlite3?)$|(^|/)\.venv/|__pycache__'; then
+            echo "::error::打包后的后端压缩包包含本地数据或敏感文件"
+            exit 1
+          fi
+          EXT_ZIP=$(ls packages/extension/.output/*.zip | head -n1)
+          if ! unzip -Z1 "$EXT_ZIP" | grep -qx "manifest.json"; then
+            echo "::error::扩展压缩包结构异常，未找到 manifest.json"
+            exit 1
+          fi
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')

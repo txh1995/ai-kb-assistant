@@ -13,3 +13,6 @@ dist/
 .output/
 .wxt/
 stats.html
+
+# 发布打包临时目录
+release/
