@@ -2382,5 +2382,132 @@ class BillingFilterTestCase(unittest.TestCase):
         self.assertEqual(summary.monthTokens, 45)
 
 
+class PromptVisionTestCase(unittest.TestCase):
+    def test_vision_candidates_prefer_vision_models(self) -> None:
+        providers = [
+            ProviderRead(
+                id="p-ds",
+                type="official",
+                name="DeepSeek",
+                baseUrl="https://api.deepseek.com",
+                model="deepseek-flash",
+                apiKey="sk-ds",
+            ),
+            ProviderRead(
+                id="p-openai",
+                type="official",
+                name="OpenAI",
+                baseUrl="https://api.openai.com/v1",
+                model="gpt-4o-mini",
+                apiKey="sk-openai",
+            ),
+            ProviderRead(
+                id="p-local",
+                type="local",
+                name="Ollama",
+                baseUrl="http://127.0.0.1:11434",
+                model="qwen2.5vl:7b",
+                apiKey="",
+            ),
+        ]
+        candidates = tools_router._vision_candidates(providers, ServerSettings(api_token=PASSPHRASE))
+        self.assertEqual([item[2] for item in candidates], [
+            "qwen2.5vl:7b",
+            "gpt-4o-mini",
+            "deepseek-flash",
+        ])
+
+    def test_vision_completion_falls_back_to_vision_provider_with_long_timeout(self) -> None:
+        import urllib.error
+
+        providers = [
+            ProviderRead(
+                id="p-ds",
+                type="official",
+                name="DeepSeek",
+                baseUrl="https://api.deepseek.com",
+                model="deepseek-flash",
+                apiKey="sk-ds",
+            ),
+            ProviderRead(
+                id="p-openai",
+                type="official",
+                name="OpenAI",
+                baseUrl="https://api.openai.com/v1",
+                model="gpt-4o-mini",
+                apiKey="sk-openai",
+            ),
+        ]
+
+        def fake_call(url: str, payload: dict, headers: dict | None = None, timeout: int = 20) -> str:
+            self.assertEqual(timeout, tools_router.VISION_TIMEOUT)
+            if payload["model"] == "gpt-4o-mini":
+                raise urllib.error.HTTPError(url, 400, "Bad Request", {}, None)
+            return "一只橘猫在窗台晒太阳"
+
+        with (
+            patch.object(tools_router, "_image_parts", return_value=("data:image/png;base64,AAAA", "image/png", "AAAA")),
+            patch.object(tools_router, "_chat_completion_with_retry", side_effect=fake_call) as call,
+        ):
+            result = tools_router._vision_completion(
+                "data:image/png;base64,AAAA", "识别", "请识别", "图片识别", providers,
+                ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertEqual(result, "一只橘猫在窗台晒太阳")
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(call.call_args_list[0].args[1]["model"], "gpt-4o-mini")
+
+    def test_vision_completion_reports_real_upstream_error(self) -> None:
+        import io
+        import urllib.error
+
+        providers = [
+            ProviderRead(
+                id="p-openai",
+                type="official",
+                name="OpenAI",
+                baseUrl="https://api.openai.com/v1",
+                model="gpt-4o-mini",
+                apiKey="sk-openai",
+            ),
+        ]
+
+        def fail(url: str, payload: dict, headers: dict | None = None, timeout: int = 20) -> str:
+            raise urllib.error.HTTPError(
+                url, 402, "Payment Required", {},
+                io.BytesIO(json.dumps({"error": {"message": "账户余额不足"}}, ensure_ascii=False).encode("utf-8")),
+            )
+
+        with (
+            patch.object(tools_router, "_image_parts", return_value=("data:image/png;base64,AAAA", "image/png", "AAAA")),
+            patch.object(tools_router, "_chat_completion_with_retry", side_effect=fail),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                tools_router._vision_completion(
+                    "data:image/png;base64,AAAA", "识别", "请识别", "图片识别", providers,
+                    ServerSettings(api_token=PASSPHRASE),
+                )
+        self.assertIn("402", str(ctx.exception))
+        self.assertIn("账户余额不足", str(ctx.exception))
+
+    def test_prompt_keeps_recognition_error_when_ocr_empty(self) -> None:
+        with (
+            patch.object(tools_router, "_recognize_image", side_effect=RuntimeError("HTTP 402：账户余额不足")),
+            patch.object(tools_router, "extract_text", return_value=""),
+        ):
+            with self.assertRaises(HTTPException) as ctx:
+                tools_router.prompt(
+                    PromptRequest(image="data:image/png;base64,AAAA"),
+                    db=None,
+                    config=ServerSettings(api_token=PASSPHRASE),
+                )
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("账户余额不足", str(ctx.exception.detail))
+
+    def test_ocr_already_included_ignores_punctuation(self) -> None:
+        self.assertTrue(tools_router._ocr_already_included("截图：一只橘猫，在窗台晒太阳", "一只橘猫\n在窗台晒太阳"))
+        self.assertFalse(tools_router._ocr_already_included("一只橘猫在窗台", "报名截止日期：2026年9月1日"))
+
+
 if __name__ == "__main__":
     unittest.main()

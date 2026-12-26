@@ -52,6 +52,32 @@ router = APIRouter(prefix="/tools", tags=["tools"], dependencies=[Depends(verify
 OLLAMA_CHAT_URL = "http://127.0.0.1:11434/api/chat"
 DEFAULT_MODEL = "qwen3:8b"
 TRANSLATE_TIMEOUT = 20
+VISION_TIMEOUT = 90
+
+
+def _brief_http_error(raw: str) -> str:
+    """从厂商错误响应体中提取简短中文可读原因。"""
+    try:
+        body = json.loads(raw)
+        error = body.get("error") if isinstance(body, dict) else None
+        if isinstance(error, dict) and isinstance(error.get("message"), str):
+            return error["message"][:160]
+        if isinstance(body, dict) and isinstance(body.get("message"), str):
+            return body["message"][:160]
+    except ValueError:
+        pass
+    return (raw or "").strip()[:120] or "未知上游错误"
+
+
+def _describe_upstream_error(exc: Exception) -> str:
+    if isinstance(exc, urllib.error.HTTPError):
+        raw = exc.read().decode("utf-8", errors="replace")
+        return f"HTTP {exc.code}：{_brief_http_error(raw)}"
+    if isinstance(exc, TimeoutError):
+        return "请求超时"
+    if isinstance(exc, (urllib.error.URLError, OSError)):
+        return "无法连接模型服务"
+    return str(exc)[:140]
 
 
 def _local_ollama_model(providers: Sequence[ProviderRead] | None) -> str:
@@ -65,14 +91,16 @@ def _chat_completion_with_retry(
     url: str,
     payload: dict[str, Any],
     headers: dict[str, str] | None = None,
+    timeout: int = TRANSLATE_TIMEOUT,
 ) -> str:
     """JSON 模式被厂商拒绝时自动去掉 response_format 重试一次。"""
+    kwargs = {} if timeout == TRANSLATE_TIMEOUT else {"timeout": timeout}
     try:
-        return _chat_completion(url, payload, headers)
+        return _chat_completion(url, payload, headers, **kwargs)
     except urllib.error.HTTPError as exc:
         if exc.code in (400, 422) and "response_format" in payload:
             fallback = {key: value for key, value in payload.items() if key != "response_format"}
-            return _chat_completion(url, fallback, headers)
+            return _chat_completion(url, fallback, headers, **kwargs)
         raise
 
 
@@ -80,6 +108,7 @@ def _chat_completion(
     url: str,
     payload: dict[str, Any],
     headers: dict[str, str] | None = None,
+    timeout: int = TRANSLATE_TIMEOUT,
 ) -> str:
     """调用 OpenAI 兼容的 chat 接口，返回纯文本内容。"""
     request = urllib.request.Request(
@@ -88,7 +117,7 @@ def _chat_completion(
         headers={"Content-Type": "application/json", **(headers or {})},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=TRANSLATE_TIMEOUT) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         body = json.loads(response.read().decode("utf-8"))
 
     blocks = body.get("content")
@@ -227,6 +256,20 @@ def _generate_prompt(
     return _chat_with_fallback(PROMPT_SYSTEM, text, "提示词生成", providers, config)
 
 
+def _ocr_already_included(description: str, ocr_text: str) -> bool:
+    """忽略空白与标点差异，判断 OCR 文字是否已基本包含在视觉识别描述中。"""
+    normalize = lambda value: re.sub(r"[\s\W_]+", "", value).lower()
+    normalized_desc = normalize(description)
+    lines = [normalize(line) for line in ocr_text.splitlines()]
+    lines = [line for line in lines if line]
+    if not lines:
+        return True
+    if any(line in normalized_desc for line in lines):
+        return True
+    hits = sum(1 for line in lines if line[:8] in normalized_desc)
+    return hits >= max(1, len(lines) * 0.6)
+
+
 def _image_parts(image: str) -> tuple[str, str, str]:
     """把图片地址/data URL 解析成 data URL、MIME 与纯 base64。"""
     data, mime = _load_image_bytes(image)
@@ -234,43 +277,74 @@ def _image_parts(image: str) -> tuple[str, str, str]:
     return f"data:{mime};base64,{b64}", mime, b64
 
 
-def _vision_completion(
-    image: str,
+VISION_MODEL_KEYWORDS = (
+    "gpt-4o", "gpt-4.1", "gpt-4-turbo", "gpt-4-vision", "gpt-5", "o4-mini", "o3",
+    "claude-3", "claude-4", "claude-sonnet", "claude-opus", "claude-haiku",
+    "gemini", "qwen-vl", "qwen2-vl", "qwen2vl", "qwen2.5-vl", "qwen2.5vl", "qvq",
+    "vision", "llava", "minicpm-v", "gemma3", "doubao-1.5-vision", "doubao-vision",
+    "glm-4v", "glm-4.5v", "step-1v", "kimi-vl", "moondream", "bakllava", "pixtral",
+    "mistral-small", "phi-3.5-vision", "internvl", "ui-tars",
+)
+VISION_MODEL_WORD = re.compile(r"(?<![a-z])vl(?![a-z])", re.IGNORECASE)
+
+
+def _is_vision_model(model: str) -> bool:
+    lowered = model.lower()
+    return any(keyword in lowered for keyword in VISION_MODEL_KEYWORDS) or bool(
+        VISION_MODEL_WORD.search(lowered)
+    )
+
+
+def _vision_candidates(
+    providers: Sequence[ProviderRead] | None,
+    config: AppSettings,
+) -> list[tuple[str, str, str]]:
+    """列出所有已配置的视觉调用候选，支持视觉的模型优先，避免卡在纯文本厂商。"""
+    candidates: list[tuple[str, str, str]] = []
+    local_model = _local_ollama_model(providers)
+    if local_model and _is_vision_model(local_model):
+        candidates.append((OLLAMA_CHAT_URL, "", local_model))
+
+    official: list[tuple[str, str, str]] = []
+    for item in providers or []:
+        if item.type == "official" and item.baseUrl and item.model and (
+            item.apiKey or config.official_api_key
+        ):
+            official.append((item.baseUrl, item.apiKey or config.official_api_key or "", item.model))
+    if config.official_base_url and config.official_api_key and config.official_model:
+        official.append((config.official_base_url, config.official_api_key, config.official_model))
+    official.sort(key=lambda item: not _is_vision_model(item[2]))
+
+    seen: set[tuple[str, str]] = {(base_url, model) for base_url, _, model in candidates}
+    for base_url, api_key, model in official:
+        key = (base_url, model)
+        if key in seen:
+            continue
+        seen.add(key)
+        candidates.append((base_url, api_key, model))
+    return candidates
+
+
+def _vision_once(
+    base_url: str,
+    api_key: str,
+    model: str,
+    data_url: str,
+    mime: str,
+    b64: str,
     system_prompt: str,
     user_prompt: str,
-    label: str,
-    providers: Sequence[ProviderRead] | None = None,
-    config: AppSettings | None = None,
-    json_mode: bool = False,
+    json_mode: bool,
 ) -> str:
-    """把图片与文字一起发给支持视觉的模型；本地 Ollama 不可用时回退官方厂商。"""
-    data_url, mime, b64 = _image_parts(image)
-    ollama_payload: dict[str, Any] = {
-        "model": _local_ollama_model(providers),
-        "stream": False,
-        "messages": [{"role": "user", "content": user_prompt, "images": [b64]}],
-    }
-    if json_mode:
-        ollama_payload["format"] = "json"
-    try:
-        result = _chat_completion(OLLAMA_CHAT_URL, ollama_payload)
-        if result:
-            return result
-    except (urllib.error.URLError, OSError, ValueError):
-        pass
-
-    cfg = config if isinstance(config, AppSettings) else get_settings()
-    try:
-        base_url, api_key, model = resolve_official_provider(
-            providers or [],
-            cfg.official_api_key,
-            fallback_base_url=cfg.official_base_url,
-            fallback_model=cfg.official_model,
-        )
-    except ValueError:
-        raise RuntimeError(
-            f"没有可用的{label}视觉模型：本地 Ollama 未启动，且未配置官方模型接入"
-        ) from None
+    if base_url == OLLAMA_CHAT_URL:
+        payload: dict[str, Any] = {
+            "model": model,
+            "stream": False,
+            "messages": [{"role": "user", "content": user_prompt, "images": [b64]}],
+        }
+        if json_mode:
+            payload["format"] = "json"
+        return _chat_completion(OLLAMA_CHAT_URL, payload, timeout=VISION_TIMEOUT)
 
     url, headers, anthropic = chat_endpoint(base_url, api_key)
     if anthropic:
@@ -308,13 +382,39 @@ def _vision_completion(
         }
     if json_mode and not anthropic and _supports_json_mode(base_url):
         upstream["response_format"] = {"type": "json_object"}
-    try:
-        result = _chat_completion_with_retry(url, upstream, headers)
-        if result:
-            return result
-    except (urllib.error.URLError, OSError, ValueError):
-        pass
-    raise RuntimeError(f"没有可用的{label}视觉模型：官方模型调用失败，请检查接入配置")
+    return _chat_completion_with_retry(url, upstream, headers, timeout=VISION_TIMEOUT)
+
+
+def _vision_completion(
+    image: str,
+    system_prompt: str,
+    user_prompt: str,
+    label: str,
+    providers: Sequence[ProviderRead] | None = None,
+    config: AppSettings | None = None,
+    json_mode: bool = False,
+) -> str:
+    """按视觉能力依次尝试所有可用模型，返回首个成功结果；全部失败时保留真实原因。"""
+    cfg = config if isinstance(config, AppSettings) else get_settings()
+    candidates = _vision_candidates(providers, cfg)
+    if not candidates:
+        raise RuntimeError(
+            f"没有可用的{label}视觉模型：本地 Ollama 未启动，且未配置官方模型接入"
+        )
+    data_url, mime, b64 = _image_parts(image)
+    errors: list[str] = []
+    for base_url, api_key, model in candidates:
+        try:
+            result = _vision_once(
+                base_url, api_key, model, data_url, mime, b64,
+                system_prompt, user_prompt, json_mode,
+            ).strip()
+            if result:
+                return result
+            errors.append(f"{model} 返回空内容")
+        except Exception as exc:  # noqa: BLE001 - 逐个尝试下一个候选模型
+            errors.append(f"{model}：{_describe_upstream_error(exc)}")
+    raise RuntimeError(f"没有可用的{label}视觉模型：{'；'.join(errors[:3])}")
 
 
 def _recognize_image(
@@ -457,31 +557,36 @@ def prompt(
 ) -> PromptResponse:
     providers, cfg = _official_context(db, config)
     source = ""
+    recognition_error = ""
     if payload.image:
         # 先生成/识别图片内容：优先视觉模型识别，无法识别时回退本地 OCR 文字
         try:
             source = _recognize_image(payload.image, providers, cfg).strip()
-        except Exception:  # noqa: BLE001 - 视觉模型不可用时回退 OCR
+        except Exception as exc:  # noqa: BLE001 - 视觉模型不可用时回退 OCR，但保留失败原因
             source = ""
+            recognition_error = str(exc)
         try:
             ocr_text = extract_text(payload.image).strip()
         except Exception:  # noqa: BLE001 - 无 OCR 时继续使用视觉识别结果
             ocr_text = ""
-        if source and ocr_text and ocr_text not in source:
+        if source and ocr_text and not _ocr_already_included(source, ocr_text):
             source = f"{source}\n\n截图中的文字内容：\n{ocr_text}"
         elif not source:
             source = ocr_text
     elif payload.text:
         source = payload.text.strip()
     if not source:
-        raise api_error(status.HTTP_400_BAD_REQUEST, "EMPTY_INPUT", "未识别到可用于生成提示词的图片或文字")
+        message = "未识别到可用于生成提示词的图片或文字"
+        if recognition_error:
+            message = f"图片内容识别失败：{recognition_error}；且未识别到截图文字"
+        raise api_error(status.HTTP_400_BAD_REQUEST, "EMPTY_INPUT", message)
     try:
         generated = _generate_prompt(source, providers, cfg)
     except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
         raise api_error(
             status.HTTP_502_BAD_GATEWAY,
             "PROMPT_UNAVAILABLE",
-            "没有可用的提示词生成模型：本地模型服务未启动或未配置官方模型接入",
+            f"提示词生成失败，{_describe_upstream_error(exc)}",
             str(exc),
         ) from exc
 
@@ -761,20 +866,6 @@ def _parse_generated_image(body: dict[str, Any]) -> bytes | None:
         with urllib.request.urlopen(request, timeout=30) as response:
             return response.read(MAX_IMAGE_BYTES + 1)
     return None
-
-
-def _brief_http_error(raw: str) -> str:
-    """从厂商错误响应体中提取简短中文可读原因。"""
-    try:
-        body = json.loads(raw)
-        error = body.get("error") if isinstance(body, dict) else None
-        if isinstance(error, dict) and isinstance(error.get("message"), str):
-            return error["message"][:160]
-        if isinstance(body, dict) and isinstance(body.get("message"), str):
-            return body["message"][:160]
-    except ValueError:
-        pass
-    return (raw or "").strip()[:120] or "未知上游错误"
 
 
 def _regenerate_with_model(

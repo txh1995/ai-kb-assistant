@@ -198,6 +198,15 @@ export default defineBackground(() => {
     }
   });
 
+  /** 内容脚本注入失败时抛出明确错误，避免调用方静默卡在等待状态。 */
+  async function sendToTabOrThrow<T = unknown>(tabId: number, message: unknown): Promise<T> {
+    const response = await sendToTabWithInject<T>(tabId, message);
+    if (response === undefined) {
+      throw new Error('无法在当前页面启动截图，请刷新页面后重试');
+    }
+    return response;
+  }
+
   /** 统一走 http 拦截器：注入鉴权头、解析错误并本地化中文提示。 */
   async function request(
     method: HttpMethod,
@@ -346,7 +355,9 @@ export default defineBackground(() => {
     // capture.ts 已作为内容脚本随页面自动注入，无需再动态 executeScript。
     await saveCaptureResult({ mode, text: '', capturing: true });
     await browser.tabs.sendMessage(tab.id, { type: 'cancel-capture' }).catch(() => undefined);
-    void sendToTabWithInject(tab.id, { type: 'start-capture', mode });
+    void sendToTabOrThrow(tab.id, { type: 'start-capture', mode }).catch((e: Error) => {
+      void saveCaptureResult({ mode, text: '', error: e.message });
+    });
 
     return { ok: true, data: { started: true } };
   }
