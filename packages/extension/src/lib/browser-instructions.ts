@@ -1,7 +1,7 @@
 import type { BrowserStep } from './browser-agent';
 
 const SPLIT_PATTERN =
-  /(?:\r?\n+|；|;|然后|接着|并且|并(?=\s*(?:点击|单击|点一下|点|按|输入|填写|填入|滚动|滑动|下滑|上滑|打开|访问|前往|返回|等待|提取|获取|读取)))/u;
+  /(?:\r?\n+|；|;|然后|接着|并且|并(?=\s*(?:点击|单击|点一下|点|按|输入|填写|填入|选择|选中|悬停|移到|回车|滚动|滑动|下滑|上滑|打开|访问|前往|返回|等待|提取|获取|读取)))/u;
 
 function cleanSegment(value: string): string {
   return value
@@ -23,6 +23,34 @@ function parseSegment(raw: string): BrowserStep | null {
   const backMatch = /^(?:返回上一页|回上一页|后退|返回)$/u.exec(segment);
   if (backMatch) {
     return { action: 'back', reason: '返回上一页' };
+  }
+
+  const enterMatch = /^(?:回车|按下回车|按回车|确认输入)$/u.exec(segment);
+  if (enterMatch) {
+    return { action: 'press', value: 'Enter', reason: '按下回车键' };
+  }
+
+  const pressMatch = /^(?:按(?:下)?|敲)\s*(.+)$/u.exec(segment);
+  if (pressMatch) {
+    const key = pressMatch[1]
+      .trim()
+      .replace(/^["'“”「」]+|["'“”「」]+$/gu, '');
+    if (!key) return null;
+    return { action: 'press', value: key, reason: `按下按键：${key}` };
+  }
+
+  const hoverMatch = /^(?:悬停|移到|移动到|指到)(?:在|到)?\s*(.+)$/u.exec(segment);
+  if (hoverMatch) {
+    const target = hoverMatch[1].trim().replace(/^["'“”「」]+|["'“”「」]+$/gu, '');
+    if (!target) return null;
+    return { action: 'hover', text: target, reason: `悬停在：${target}` };
+  }
+
+  const selectMatch = /^(?:选择|选中|下拉选择)\s*(.+)$/u.exec(segment);
+  if (selectMatch) {
+    const option = selectMatch[1].trim().replace(/^["'“”「」]+|["'“”「」]+$/gu, '');
+    if (!option) return null;
+    return { action: 'select', value: option, reason: `选择选项：${option}` };
   }
 
   const waitMatch = /^(?:等待|等)\s*(\d+(?:\.\d+)?)\s*(秒|毫秒|s|ms)?$/iu.exec(segment);

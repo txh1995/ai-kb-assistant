@@ -1,9 +1,13 @@
 """RapidOCR 截图取字服务封装。"""
 
 import base64
+import io
 from functools import lru_cache
 
+from PIL import Image, ImageEnhance, ImageFilter
 from rapidocr_onnxruntime import RapidOCR
+
+MAX_PREPROCESS_PIXELS = 30_000_000
 
 
 @lru_cache(maxsize=1)
@@ -12,10 +16,43 @@ def _engine() -> RapidOCR:
     return RapidOCR()
 
 
+def preprocess_image_bytes(image_bytes: bytes) -> bytes:
+    """对截图做轻量预处理：小图放大、提升对比度并锐化，提高小字识别率。"""
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as source:
+            source.load()
+            width, height = source.size
+            if width <= 0 or height <= 0 or width * height > MAX_PREPROCESS_PIXELS:
+                return image_bytes
+            if source.mode in ("RGBA", "LA", "P"):
+                rgba = source.convert("RGBA")
+                background = Image.new("RGB", rgba.size, (255, 255, 255))
+                background.paste(rgba, mask=rgba.getchannel("A"))
+                image = background
+            else:
+                image = source.convert("RGB")
+            scale = 1.0
+            longest = max(width, height)
+            if longest < 1400:
+                scale = min(2.0, 1600 / longest)
+            if scale > 1.05:
+                image = image.resize(
+                    (max(1, int(round(width * scale))), max(1, int(round(height * scale)))),
+                    Image.Resampling.LANCZOS,
+                )
+            image = ImageEnhance.Contrast(image).enhance(1.08)
+            image = image.filter(ImageFilter.UnsharpMask(radius=1.1, percent=100, threshold=3))
+            output = io.BytesIO()
+            image.save(output, format="PNG")
+            return output.getvalue()
+    except Exception:  # noqa: BLE001 - 预处理失败时退回原图
+        return image_bytes
+
+
 def extract_lines(image_data_url: str) -> list[dict[str, object]]:
     """识别图片文字并返回每行文本、置信度与像素坐标框。"""
     encoded = image_data_url.split(",", 1)[1] if "," in image_data_url else image_data_url
-    image_bytes = base64.b64decode(encoded)
+    image_bytes = preprocess_image_bytes(base64.b64decode(encoded))
     result, _ = _engine()(image_bytes)
     lines: list[dict[str, object]] = []
     for item in result or []:

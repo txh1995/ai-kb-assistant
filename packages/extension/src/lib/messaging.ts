@@ -37,7 +37,7 @@ export type RuntimeRequest =
   | { kind: 'cancelImagePicker' }
   | { kind: 'captureCancel'; mode: CaptureMode }
   | { kind: 'captureResult'; mode: CaptureMode; image: string }
-  | { kind: 'imageEnhanceRequest'; imageUrl: string }
+  | { kind: 'imageEnhanceRequest'; imageUrl: string; filename?: string }
   | { kind: 'translatePageInline' }
   | { kind: 'clearPageTranslations' }
   | {

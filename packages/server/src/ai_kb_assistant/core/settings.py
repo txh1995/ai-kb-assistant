@@ -103,6 +103,9 @@ def load_settings(session: Session, passphrase: str) -> SettingsRead:
 
     word_assistant = (_get_setting(session, "word_selection_assistant") or "true").lower() == "true"
     selection_translate = (_get_setting(session, "selection_translate") or "true").lower() == "true"
+    document_parsing_mode = _get_setting(session, "document_parsing_mode") or "auto"
+    if document_parsing_mode not in ("local", "auto", "api"):
+        document_parsing_mode = "auto"
     theme_value = _get_setting(session, "theme") or Theme.light.value
     model_json = _get_setting(session, "model")
     model = (
@@ -132,6 +135,7 @@ def load_settings(session: Session, passphrase: str) -> SettingsRead:
             providers=providers,
             wordSelectionAssistant=word_assistant,
             selectionTranslate=selection_translate,
+            documentParsingMode=document_parsing_mode,
         ),
         model=model,
         shortcuts=shortcuts,
@@ -182,6 +186,7 @@ def save_settings(session: Session, payload: SettingsWrite, passphrase: str) -> 
 
     _set_setting(session, "word_selection_assistant", str(payload.general.wordSelectionAssistant).lower())
     _set_setting(session, "selection_translate", str(payload.general.selectionTranslate).lower())
+    _set_setting(session, "document_parsing_mode", payload.general.documentParsingMode)
     _set_setting(session, "theme", payload.theme.value)
     _set_setting(session, "model", payload.model.model_dump_json())
     session.commit()
@@ -207,6 +212,7 @@ def reset_settings(
         )
         _set_setting(session, "word_selection_assistant", "true")
         _set_setting(session, "selection_translate", "true")
+        _set_setting(session, "document_parsing_mode", "auto")
     if scope in (None, "model"):
         _set_setting(session, "model", DEFAULT_MODEL.model_dump_json())
     if scope in (None, "shortcuts"):
@@ -254,6 +260,7 @@ def add_provider(
                 "providers": providers,
                 "wordSelectionAssistant": current.general.wordSelectionAssistant,
                 "selectionTranslate": current.general.selectionTranslate,
+                "documentParsingMode": current.general.documentParsingMode,
             },
             model=current.model.model_dump(),
             shortcuts=current.shortcuts,

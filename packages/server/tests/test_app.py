@@ -972,6 +972,42 @@ class SessionAndChatTestCase(unittest.TestCase):
         )
         self.assertEqual(high_payload["reasoning_effort"], "high")
 
+        glm_payload: dict[str, object] = {"model": "glm-4.6"}
+        chat_router._apply_deep_thinking(
+            glm_payload,
+            "https://open.bigmodel.cn/api/paas/v4",
+            "official",
+            "glm-4.6",
+            False,
+            True,
+        )
+        self.assertEqual(glm_payload["thinking"], {"type": "enabled"})
+
+    def test_max_output_and_extra_reasoning_params(self) -> None:
+        reasoning_payload: dict[str, object] = {"model": "o3-mini"}
+        chat_router._apply_max_output(reasoning_payload, "o3-mini", False, 2048)
+        self.assertEqual(reasoning_payload["max_completion_tokens"], 2048)
+        chat_payload: dict[str, object] = {"model": "gpt-4o-mini"}
+        chat_router._apply_max_output(chat_payload, "gpt-4o-mini", False, 2048)
+        self.assertEqual(chat_payload["max_tokens"], 2048)
+        claude_payload: dict[str, object] = {"model": "claude-sonnet-4"}
+        chat_router._apply_max_output(claude_payload, "claude-sonnet-4", True, 2048)
+        self.assertEqual(claude_payload["max_tokens"], 2048)
+
+        extra_payload: dict[str, object] = {"model": "custom"}
+        config = ServerSettings(
+            api_token=PASSPHRASE,
+            reasoning_extra_params='{"thinking":{"type":"enabled"},"reasoning_effort":"high"}',
+        )
+        chat_router._apply_reasoning_extra(extra_payload, config)
+        self.assertEqual(extra_payload["thinking"], {"type": "enabled"})
+        self.assertEqual(extra_payload["reasoning_effort"], "high")
+        invalid_payload: dict[str, object] = {"model": "custom"}
+        chat_router._apply_reasoning_extra(
+            invalid_payload, ServerSettings(api_token=PASSPHRASE, reasoning_extra_params="not-json")
+        )
+        self.assertEqual(invalid_payload, {"model": "custom"})
+
     def test_estimate_amount_uses_configured_prices(self) -> None:
         config = ServerSettings(
             api_token=PASSPHRASE,
@@ -1020,9 +1056,235 @@ class WebSearchParseTestCase(unittest.TestCase):
         self.assertEqual(results[0].url, "https://example.com/b")
         self.assertEqual(results[0].snippet, "摘要文字")
 
+    def test_search_web_uses_tavily_when_configured(self) -> None:
+        from ai_kb_assistant.core import search as search_module
+        from ai_kb_assistant.core.search import SearchResult
+
+        with (
+            patch.object(
+                search_module,
+                "_search_tavily",
+                return_value=[
+                    SearchResult(title="T", url="https://example.com/t", snippet="S")
+                ],
+            ) as tavily,
+            patch.object(search_module, "_fetch", side_effect=AssertionError("should not scrape")),
+        ):
+            results = search_module.search_web(
+                "查询", limit=3, provider="tavily", api_key="tvly-test"
+            )
+        tavily.assert_called_once_with("查询", 3, "tvly-test")
+        self.assertEqual(results[0].url, "https://example.com/t")
+
+    def test_parse_serpapi_results(self) -> None:
+        from ai_kb_assistant.core.search import _parse_serpapi
+
+        results = _parse_serpapi(
+            {
+                "organic_results": [
+                    {"title": "结果", "link": "https://example.com/s", "snippet": "说明"}
+                ]
+            },
+            5,
+        )
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].title, "结果")
+        self.assertEqual(results[0].url, "https://example.com/s")
+
+
+class DocumentParsingProviderTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.engine = create_engine("sqlite://")
+        SQLModel.metadata.create_all(self.engine)
+        self.session = Session(self.engine)
+
+    def tearDown(self) -> None:
+        self.session.close()
+        self.engine.dispose()
+
+    @staticmethod
+    def _pdf_payload() -> str:
+        import base64
+
+        return "data:application/pdf;base64," + base64.b64encode(b"%PDF-1.4 test").decode()
+
+    def test_settings_document_parsing_mode_roundtrip(self) -> None:
+        save_settings(
+            self.session,
+            SettingsWrite(
+                general={
+                    "providers": [
+                        {
+                            "id": "p1",
+                            "type": "official",
+                            "name": "DeepSeek",
+                            "baseUrl": "https://api.deepseek.com",
+                            "model": "deepseek-chat",
+                            "apiKey": "sk-test",
+                        }
+                    ],
+                    "documentParsingMode": "local",
+                },
+                model={
+                    "model": "deepseek-chat",
+                    "reasoningLevel": "",
+                    "configs": [{"id": "m1", "model": "deepseek-chat", "reasoningLevel": ""}],
+                },
+                shortcuts=[],
+            ),
+            PASSPHRASE,
+        )
+        loaded = load_settings(self.session, PASSPHRASE)
+        self.assertEqual(loaded.general.documentParsingMode, "local")
+        reset_settings(self.session, PASSPHRASE, "general")
+        self.assertEqual(load_settings(self.session, PASSPHRASE).general.documentParsingMode, "auto")
+
+    def test_native_document_supported_by_vendor_and_extension(self) -> None:
+        from ai_kb_assistant.core.document_parsing import native_document_supported
+
+        deepseek = ProviderRead(
+            id="p1",
+            type="official",
+            name="DeepSeek",
+            baseUrl="https://api.deepseek.com",
+            model="deepseek-chat",
+            apiKey="sk",
+        )
+        self.assertTrue(native_document_supported(deepseek, "report.pdf", "auto"))
+        self.assertTrue(native_document_supported(deepseek, "report.docx", "api"))
+        self.assertFalse(native_document_supported(deepseek, "report.pdf", "local"))
+
+        local = ProviderRead(
+            id="p2",
+            type="local",
+            name="Ollama",
+            baseUrl="http://127.0.0.1:11434/v1",
+            model="qwen",
+        )
+        self.assertFalse(native_document_supported(local, "report.pdf", "auto"))
+
+        anthropic = ProviderRead(
+            id="p3",
+            type="official",
+            name="Anthropic",
+            baseUrl="https://api.anthropic.com/v1",
+            model="claude-3-5-sonnet-latest",
+            apiKey="sk",
+        )
+        self.assertTrue(native_document_supported(anthropic, "report.pdf", "auto"))
+        self.assertFalse(native_document_supported(anthropic, "report.docx", "auto"))
+
+    def test_deepseek_native_adapter_uploads_and_extracts_text(self) -> None:
+        from ai_kb_assistant.core import document_parsing as parsing
+
+        provider = ProviderRead(
+            id="p1",
+            type="official",
+            name="DeepSeek",
+            baseUrl="https://api.deepseek.com",
+            model="deepseek-chat",
+            apiKey="sk-test",
+        )
+        config = ServerSettings(api_token=PASSPHRASE)
+        with (
+            patch.object(
+                parsing,
+                "_upload_multipart",
+                return_value={"id": "file-api-1"},
+            ) as upload,
+            patch.object(
+                parsing,
+                "_post_json",
+                return_value={"choices": [{"message": {"content": "解析后的文档正文"}}]},
+            ) as post,
+        ):
+            text = parsing.parse_document_with_provider(
+                "report.pdf",
+                b"%PDF-1.4 test",
+                provider,
+                config,
+                "auto",
+            )
+        self.assertEqual(text, "解析后的文档正文")
+        upload.assert_called_once()
+        self.assertEqual(upload.call_args.args[0], "https://api.deepseek.com/files")
+        self.assertIn(("purpose", "text_recognition"), upload.call_args.args[2])
+        self.assertEqual(
+            post.call_args.args[0], "https://api.deepseek.com/chat/completions"
+        )
+        payload = post.call_args.args[2]
+        self.assertEqual(payload["model"], "deepseek-flash")
+        file_part = payload["messages"][0]["content"][0]
+        self.assertEqual(file_part, {"type": "file", "file_id": "file-api-1"})
+
+    def test_format_attachments_prefers_native_and_falls_back_local(self) -> None:
+        provider = ProviderRead(
+            id="p1",
+            type="official",
+            name="DeepSeek",
+            baseUrl="https://api.deepseek.com",
+            model="deepseek-chat",
+            apiKey="sk-test",
+        )
+        payload = ChatRequest(
+            content="总结",
+            attachments=[{"name": "a.pdf", "kind": "file", "content": self._pdf_payload()}],
+        )
+        config = ServerSettings(api_token=PASSPHRASE)
+
+        with patch.object(
+            chat_router, "parse_document_with_provider", return_value="云端解析内容"
+        ) as native:
+            text = chat_router._format_attachments(payload, [], config, provider, "auto")
+        native.assert_called_once()
+        self.assertIn("云端解析内容", text)
+
+        with (
+            patch.object(chat_router, "parse_document_with_provider") as native,
+            patch.object(chat_router, "extract_document_text", return_value="本地解析内容"),
+        ):
+            text = chat_router._format_attachments(payload, [], config, provider, "local")
+        native.assert_not_called()
+        self.assertIn("本地解析内容", text)
+
+        with (
+            patch.object(chat_router, "parse_document_with_provider", return_value=None),
+            patch.object(chat_router, "extract_document_text", return_value="回退本地内容"),
+        ):
+            text = chat_router._format_attachments(payload, [], config, provider, "api")
+        self.assertIn("回退本地内容", text)
+
 
 class OcrAndTranslateTestCase(unittest.TestCase):
     IMAGE = "data:image/png;base64,AAAA"
+
+    def test_ocr_preprocess_upscales_small_image(self) -> None:
+        import io
+
+        from PIL import Image
+
+        from ai_kb_assistant.core.ocr import preprocess_image_bytes
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (100, 50), (200, 200, 200)).save(buffer, format="PNG")
+        processed = preprocess_image_bytes(buffer.getvalue())
+        with Image.open(io.BytesIO(processed)) as image:
+            self.assertEqual(image.size, (200, 100))
+            self.assertEqual(image.format, "PNG")
+
+    def test_ocr_preprocess_flattens_transparent_image(self) -> None:
+        import io
+
+        from PIL import Image
+
+        from ai_kb_assistant.core.ocr import preprocess_image_bytes
+
+        buffer = io.BytesIO()
+        Image.new("RGBA", (2000, 1000), (0, 0, 0, 0)).save(buffer, format="PNG")
+        processed = preprocess_image_bytes(buffer.getvalue())
+        with Image.open(io.BytesIO(processed)) as image:
+            self.assertEqual(image.mode, "RGB")
+            self.assertEqual(image.size, (2000, 1000))
 
     def test_ocr_route_extracts_text_without_model(self) -> None:
         with patch.object(tools_router, "extract_text", return_value="Hello") as extract:
@@ -1347,15 +1609,14 @@ class ImageEnhanceTestCase(unittest.TestCase):
             ) as planner,
         ):
             result = tools_router.image_enhance(
-                ImageEnhanceRequest(image="https://example.com/a.png"),
+                ImageEnhanceRequest(image="https://example.com/photo.png", filename="风景 照片.png"),
                 db=self.session,
                 config=ServerSettings(api_token=PASSPHRASE),
             )
         self.assertTrue(result.image.startswith("data:image/png;base64,"))
         self.assertEqual((result.width, result.height, result.scale), (20, 16, 2))
         self.assertIn("分辨率", result.prompt)
-        self.assertTrue(result.filename.startswith("ai-enhance-"))
-        self.assertTrue(result.filename.endswith(".png"))
+        self.assertEqual(result.filename, "风景_照片-enhanced.png")
         planner.assert_called_once()
 
     def test_image_enhance_falls_back_to_default_plan_without_model(self) -> None:

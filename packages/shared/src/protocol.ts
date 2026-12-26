@@ -524,7 +524,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "click" | "input" | "scroll" | "navigate" | "back" | "wait" | "extract";
+            action: "click" | "input" | "select" | "hover" | "press" | "scroll" | "navigate" | "back" | "wait" | "extract";
             /** Target */
             target?: string | null;
             /** Text */
@@ -606,6 +606,12 @@ export interface components {
              * @default true
              */
             selectionTranslate: boolean;
+            /**
+             * Documentparsingmode
+             * @default auto
+             * @enum {string}
+             */
+            documentParsingMode: "local" | "auto" | "api";
         };
         /** GeneralSettingsWrite */
         GeneralSettingsWrite: {
@@ -621,6 +627,12 @@ export interface components {
              * @default true
              */
             selectionTranslate: boolean;
+            /**
+             * Documentparsingmode
+             * @default auto
+             * @enum {string}
+             */
+            documentParsingMode: "local" | "auto" | "api";
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -644,6 +656,11 @@ export interface components {
              * @description 可选图片修复模型
              */
             model?: string | null;
+            /**
+             * Filename
+             * @description 原图文件名，用于生成下载文件名
+             */
+            filename?: string | null;
         };
         /** ImageEnhanceResponse */
         ImageEnhanceResponse: {

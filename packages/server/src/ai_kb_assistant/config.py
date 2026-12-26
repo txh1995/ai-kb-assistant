@@ -54,6 +54,26 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("TOKEN_PRICE_OUTPUT_PER_1M", "token_price_output"),
         description="每百万输出 token 价格（人民币），用于账单金额估算",
     )
+    search_provider: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("SEARCH_PROVIDER", "search_provider"),
+        description="联网搜索来源：auto / bing / duckduckgo / tavily / serpapi",
+    )
+    search_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("SEARCH_API_KEY", "search_api_key"),
+        description="Tavily 或 SerpAPI 的搜索 API Key",
+    )
+    reasoning_extra_params: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("REASONING_EXTRA_PARAMS", "reasoning_extra_params"),
+        description="开启深度思考时附加到上游请求的 JSON 参数，适配任意厂商自定义推理参数",
+    )
+    max_output_tokens: int | None = Field(
+        default=None,
+        validation_alias=AliasChoices("MAX_OUTPUT_TOKENS", "max_output_tokens"),
+        description="可选：限制单次模型回复的最大输出 token 数",
+    )
     api_token: str = "change-me"
     database_url: str = DEFAULT_DATABASE_URL
 

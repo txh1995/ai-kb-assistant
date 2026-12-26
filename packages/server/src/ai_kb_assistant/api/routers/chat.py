@@ -15,6 +15,7 @@ from sqlmodel import Session as DBSession
 from sqlmodel import col, select
 
 from ...config import Settings, get_settings
+from ...core.document_parsing import parse_document_with_provider
 from ...core.documents import extract_document_text
 from ...core.llm import chat_endpoint
 from ...core.ocr import extract_text
@@ -294,8 +295,10 @@ def _format_attachments(
     payload: ChatRequest,
     providers: list | None = None,
     config: Settings | None = None,
+    provider: object | None = None,
+    parsing_mode: str = "auto",
 ) -> str:
-    """把上传的文本/图片附件转成模型可读文本：文本直接拼接，图片走 OCR 或视觉模型。"""
+    """把上传的文本/图片附件转成模型可读文本：文档支持厂商原生解析并自动回退本地解析。"""
     if not payload.attachments:
         return ""
     sections: list[str] = []
@@ -325,13 +328,24 @@ def _format_attachments(
             body = recognized or "（图片内容未能识别出文字）"
         elif item.kind == "file":
             body = ""
+            raw = b""
             if item.content:
                 try:
                     encoded = item.content.split(",", 1)[1] if "," in item.content else item.content
                     raw = base64.b64decode(encoded)
-                    body = extract_document_text(name, raw)
+                    if parsing_mode != "local" and provider is not None and config is not None:
+                        native = parse_document_with_provider(
+                            name, raw, provider, config, parsing_mode
+                        )
+                        if native:
+                            body = native
                 except Exception as exc:  # noqa: BLE001 - 解析失败时给出原因让模型知晓
                     body = f"（文件解析失败：{exc}）"
+            if not body and raw:
+                try:
+                    body = extract_document_text(name, raw)
+                except Exception as exc:  # noqa: BLE001 - 本地解析失败时给出原因让模型知晓
+                    body = f"（本地文件解析失败：{exc}）"
             body = body or "（未能从该文件中提取到文字内容）"
         else:
             body = (item.content or "").strip() or "（文件内容为空或不支持读取）"
@@ -410,7 +424,45 @@ def _apply_deep_thinking(
         if "kimi-k2" in lowered_model or "thinking" in lowered_model:
             upstream["thinking"] = {"type": "enabled"}
         return
-    # deepseek 等厂商：推理模型本身就会输出思考过程，普通模型依靠系统提示引导
+    if "bigmodel.cn" in lowered_base:
+        if re.search(r"glm-(?:4\.5|4\.6|5|z1)|thinking", lowered_model):
+            upstream["thinking"] = {"type": "enabled"}
+        return
+    # deepseek / 混元 / MiniMax 等厂商：推理模型本身会输出思考过程，普通模型依靠系统提示，
+    # 如需为其它厂商附加自定义推理参数，可通过 REASONING_EXTRA_PARAMS 配置 JSON
+
+
+def _apply_max_output(
+    upstream: dict[str, Any],
+    model: str,
+    anthropic: bool,
+    max_tokens: int | None,
+) -> None:
+    """按配置限制最大输出 token；OpenAI 推理系列使用 max_completion_tokens。"""
+    if not max_tokens or max_tokens <= 0:
+        return
+    if anthropic:
+        upstream["max_tokens"] = int(max_tokens)
+        return
+    if re.search(r"(?:^|[/_-])(?:o1|o3|o4|gpt-5)", model.lower()):
+        upstream["max_completion_tokens"] = int(max_tokens)
+    else:
+        upstream["max_tokens"] = int(max_tokens)
+
+
+def _apply_reasoning_extra(upstream: dict[str, Any], config: Settings) -> None:
+    """合并 REASONING_EXTRA_PARAMS，适配任意厂商的自定义推理参数。"""
+    raw = (config.reasoning_extra_params or "").strip()
+    if not raw:
+        return
+    try:
+        extra = json.loads(raw)
+    except ValueError:
+        return
+    if not isinstance(extra, dict):
+        return
+    for key, value in extra.items():
+        upstream[str(key)] = value
 
 
 def _estimate_amount(config: Settings, prompt: int, completion: int) -> float:
@@ -475,7 +527,13 @@ def chat_completions(
     db.add(session_row)
     db.commit()
 
-    attachment_text = _format_attachments(payload, providers, config)
+    attachment_text = _format_attachments(
+        payload,
+        providers,
+        config,
+        chosen,
+        settings.general.documentParsingMode,
+    )
     user_content = (
         f"{payload.content}\n\n{attachment_text}" if attachment_text else payload.content
     )
@@ -515,7 +573,12 @@ def chat_completions(
     search_context = ""
     if payload.web_search:
         try:
-            results = search_web(payload.content, limit=5)
+            results = search_web(
+                payload.content,
+                limit=5,
+                provider=config.search_provider,
+                api_key=config.search_api_key,
+            )
         except Exception:  # noqa: BLE001 - 搜索异常时不影响正常对话
             results = []
         if results:
@@ -566,6 +629,7 @@ def chat_completions(
         }
         if chosen.type == "official" and any(host in base_url.lower() for host in _STREAM_USAGE_HOSTS):
             upstream["stream_options"] = {"include_usage": True}
+    _apply_max_output(upstream, model, anthropic, config.max_output_tokens)
     _apply_deep_thinking(
         upstream,
         base_url,
@@ -575,6 +639,8 @@ def chat_completions(
         reasoning_active,
         payload.reasoning_level or "",
     )
+    if reasoning_active:
+        _apply_reasoning_extra(upstream, config)
     provider_id = chosen.id
     provider_type = chosen.type
 

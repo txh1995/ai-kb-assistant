@@ -58,12 +58,14 @@ class GeneralSettingsRead(BaseModel):
     providers: list[ProviderRead]
     wordSelectionAssistant: bool = True
     selectionTranslate: bool = True
+    documentParsingMode: Literal["local", "auto", "api"] = "auto"
 
 
 class GeneralSettingsWrite(BaseModel):
     providers: list[ProviderWrite] = Field(min_length=1)
     wordSelectionAssistant: bool = True
     selectionTranslate: bool = True
+    documentParsingMode: Literal["local", "auto", "api"] = "auto"
 
 
 class ModelConfigRead(BaseModel):

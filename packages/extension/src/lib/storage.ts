@@ -17,6 +17,7 @@ export const DEFAULT_SETTINGS: Settings = {
     ],
     wordSelectionAssistant: true,
     selectionTranslate: true,
+    documentParsingMode: 'auto',
   },
   model: {
     model: '',
@@ -80,6 +81,10 @@ function mergeSettings(raw: Partial<Settings>, token: string): Settings {
     general: {
       ...DEFAULT_SETTINGS.general,
       ...(raw.general ?? {}),
+      documentParsingMode:
+        raw.general?.documentParsingMode === 'local' || raw.general?.documentParsingMode === 'api'
+          ? raw.general.documentParsingMode
+          : 'auto',
       providers: (raw.general?.providers ?? DEFAULT_SETTINGS.general.providers).map((item) => ({
         ...item,
       })),
@@ -110,6 +115,7 @@ function isDefaultLikeBackend(remote: Settings): boolean {
     provider?.model === def.general.providers[0]?.model &&
     remote.general.wordSelectionAssistant === def.general.wordSelectionAssistant &&
     remote.general.selectionTranslate === def.general.selectionTranslate &&
+    remote.general.documentParsingMode === def.general.documentParsingMode &&
     remote.model.model === def.model.model &&
     remote.model.reasoningLevel === def.model.reasoningLevel &&
     remote.model.configs.length === 1 &&
@@ -133,6 +139,8 @@ function hasCustomLocalSettings(cached: Partial<Settings> | null): boolean {
     Boolean(provider?.apiKeyMasked) ||
     cached.general.wordSelectionAssistant === false ||
     cached.general.selectionTranslate === false ||
+    (cached.general.documentParsingMode &&
+      cached.general.documentParsingMode !== def.general.documentParsingMode) ||
     (cached.model?.configs?.length ?? 0) > 1 ||
     Boolean(cached.model?.configs?.some((item) => item.model !== def.model.model)) ||
     Object.keys(cached.model?.customModels ?? {}).length > 0 ||

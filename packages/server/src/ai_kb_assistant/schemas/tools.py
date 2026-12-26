@@ -53,6 +53,7 @@ class ImageEnhanceRequest(BaseModel):
     image: str = Field(min_length=1, description="图片地址（http/https）或 data URL")
     prompt: str | None = Field(default=None, description="可选自定义提示词")
     model: str | None = Field(default=None, description="可选图片修复模型")
+    filename: str | None = Field(default=None, description="原图文件名，用于生成下载文件名")
 
 
 class ImageEnhanceResponse(BaseModel):

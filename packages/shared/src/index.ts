@@ -86,10 +86,13 @@ export interface BillingOptions {
   models: string[];
 }
 
+export type DocumentParsingMode = 'local' | 'auto' | 'api';
+
 export interface GeneralSettings {
   providers: ProviderConfig[];
   wordSelectionAssistant: boolean;
   selectionTranslate: boolean;
+  documentParsingMode?: DocumentParsingMode;
 }
 
 export interface ModelConfig {

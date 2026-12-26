@@ -1,9 +1,11 @@
-"""联网搜索：无需 API Key，抓取 Bing / DuckDuckGo 搜索结果页并解析摘要。"""
+"""联网搜索：支持配置 Tavily / SerpAPI，未配置时免 Key 抓取 Bing / DuckDuckGo 结果页。"""
 
 import html
+import json
 import re
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 
 SEARCH_TIMEOUT = 8
@@ -124,23 +126,129 @@ def _parse_duckduckgo(page: str, limit: int) -> list[SearchResult]:
     return results
 
 
-def search_web(query: str, limit: int = MAX_RESULTS) -> list[SearchResult]:
-    """联网搜索；优先 Bing，失败或无结果时回退 DuckDuckGo。"""
+def _post_json(url: str, payload: dict[str, object], headers: dict[str, str]) -> dict[str, object]:
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", **headers},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=SEARCH_TIMEOUT + 4) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _get_json(url: str, headers: dict[str, str]) -> dict[str, object]:
+    request = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(request, timeout=SEARCH_TIMEOUT + 4) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _search_tavily(query: str, limit: int, api_key: str) -> list[SearchResult]:
+    body = _post_json(
+        "https://api.tavily.com/search",
+        {"api_key": api_key, "query": query, "max_results": limit, "search_depth": "basic"},
+        {"Authorization": f"Bearer {api_key}", "User-Agent": "ai-kb-assistant"},
+    )
+    results: list[SearchResult] = []
+    for item in body.get("results") or []:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        url = str(item.get("url") or "").strip()
+        if not title or not url.startswith(("http://", "https://")):
+            continue
+        results.append(
+            SearchResult(
+                title=title,
+                url=url,
+                snippet=str(item.get("content") or "").strip()[:300],
+            )
+        )
+        if len(results) >= limit:
+            break
+    return results
+
+
+def _parse_serpapi(body: dict[str, object], limit: int) -> list[SearchResult]:
+    results: list[SearchResult] = []
+    for item in body.get("organic_results") or []:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        url = str(item.get("link") or "").strip()
+        if not title or not url.startswith(("http://", "https://")):
+            continue
+        results.append(
+            SearchResult(
+                title=title,
+                url=url,
+                snippet=str(item.get("snippet") or "").strip()[:300],
+            )
+        )
+        if len(results) >= limit:
+            break
+    return results
+
+
+def _search_serpapi(query: str, limit: int, api_key: str) -> list[SearchResult]:
+    params = urllib.parse.urlencode(
+        {"engine": "google", "q": query, "num": limit, "api_key": api_key}
+    )
+    body = _get_json(
+        f"https://serpapi.com/search.json?{params}",
+        {"User-Agent": "ai-kb-assistant"},
+    )
+    return _parse_serpapi(body, limit)
+
+
+def search_web(
+    query: str,
+    limit: int = MAX_RESULTS,
+    provider: str | None = None,
+    api_key: str | None = None,
+) -> list[SearchResult]:
+    """按配置选择搜索来源：优先 Tavily / SerpAPI，否则回退 Bing / DuckDuckGo。"""
     query = query.strip()
     if not query:
         return []
     limit = max(1, min(limit, 8))
     encoded = urllib.parse.quote_plus(query)
-    providers = [
-        (f"https://www.bing.com/search?q={encoded}&setlang=zh-Hans&count={limit}", _parse_bing),
-        (f"https://html.duckduckgo.com/html/?q={encoded}", _parse_duckduckgo),
-    ]
-    for url, parser in providers:
+    chosen = (provider or "auto").strip().lower()
+    if chosen not in ("auto", "bing", "duckduckgo", "tavily", "serpapi"):
+        chosen = "auto"
+    key = (api_key or "").strip()
+
+    tasks: list[tuple[str, Callable[[], list[SearchResult]]]] = []
+    if chosen == "tavily" and key:
+        tasks.append(("tavily", lambda: _search_tavily(query, limit, key)))
+    elif chosen == "serpapi" and key:
+        tasks.append(("serpapi", lambda: _search_serpapi(query, limit, key)))
+    elif chosen == "auto" and key:
+        tasks.append(("tavily", lambda: _search_tavily(query, limit, key)))
+    if chosen in ("auto", "bing", "tavily", "serpapi"):
+        tasks.append(
+            (
+                "bing",
+                lambda: _parse_bing(
+                    _fetch(f"https://www.bing.com/search?q={encoded}&setlang=zh-Hans&count={limit}"),
+                    limit,
+                ),
+            )
+        )
+    if chosen in ("auto", "duckduckgo", "tavily", "serpapi"):
+        tasks.append(
+            (
+                "duckduckgo",
+                lambda: _parse_duckduckgo(
+                    _fetch(f"https://html.duckduckgo.com/html/?q={encoded}"), limit
+                ),
+            )
+        )
+    for _name, run in tasks:
         try:
-            page = _fetch(url)
+            results = run()
         except Exception:  # noqa: BLE001 - 单个搜索源失败时尝试下一个
             continue
-        results = parser(page, limit)
         if results:
             return results
     return []

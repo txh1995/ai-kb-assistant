@@ -4,6 +4,9 @@ import { browser } from 'wxt/browser';
 type BrowserAction =
   | 'click'
   | 'input'
+  | 'select'
+  | 'hover'
+  | 'press'
   | 'scroll'
   | 'navigate'
   | 'back'
@@ -50,14 +53,14 @@ interface BrowserStepResult {
 }
 
 function isSupportedUrl(url?: string): boolean {
-  return !!url && /^https?:\/\//i.test(url);
+  return !!url && /^(?:https?|file):\/\//i.test(url);
 }
 
 async function getActiveTab(): Promise<{ id: number; url: string; title: string }> {
   const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id) throw new Error('未找到当前标签页');
   if (!isSupportedUrl(tab.url)) {
-    throw new Error('当前页面不支持浏览器控制，请切换到普通网页后重试');
+    throw new Error('当前页面不支持浏览器控制，请切换到普通网页（http/https/file）后重试');
   }
   return { id: tab.id, url: tab.url ?? '', title: tab.title ?? '' };
 }

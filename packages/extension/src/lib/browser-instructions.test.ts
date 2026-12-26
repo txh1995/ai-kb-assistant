@@ -22,6 +22,14 @@ describe('parseBrowserInstructions', () => {
     expect(steps?.[3]).toMatchObject({ action: 'scroll', text: 'down' });
   });
 
+  it('支持悬停、下拉选择与按键', () => {
+    const steps = parseBrowserInstructions('悬停 登录按钮\n选择 本科\n按回车');
+    expect(steps).not.toBeNull();
+    expect(steps?.map((step) => step.action)).toEqual(['hover', 'select', 'press']);
+    expect(steps?.[1]).toMatchObject({ action: 'select', value: '本科' });
+    expect(steps?.[2]).toMatchObject({ action: 'press', value: 'Enter' });
+  });
+
   it('无法识别为直接指令时交给模型规划', () => {
     expect(parseBrowserInstructions('帮我总结一下这个页面并找找报名时间')).toBeNull();
   });

@@ -663,7 +663,13 @@ function browserStepLabel(step: BrowserStep): string {
     case 'click':
       return '点击页面元素';
     case 'input':
-      return step.text ? `输入内容：${step.text}` : '在输入框中输入内容';
+      return step.value ? `输入内容：${step.value}` : '在输入框中输入内容';
+    case 'select':
+      return step.value ? `选择选项：${step.value}` : '选择下拉选项';
+    case 'hover':
+      return `悬停在页面元素：${step.text ?? step.target ?? ''}`;
+    case 'press':
+      return `按下按键：${step.value ?? step.text ?? ''}`;
     case 'scroll':
       return `滚动页面（${step.text ?? 'down'}）`;
     case 'navigate':

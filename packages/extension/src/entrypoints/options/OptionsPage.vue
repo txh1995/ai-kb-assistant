@@ -981,6 +981,24 @@ const shortcutLabels: Record<string, string> = {
                   aria-label="划词翻译"
                 />
               </div>
+              <div class="document-mode-row">
+                <span class="switch-label">
+                  <strong>文档解析方式</strong>
+                  <small>
+                    本地解析兼容所有模型且不上传文件；自动模式会优先使用云端厂商的文件解析能力
+                  </small>
+                </span>
+                <select
+                  v-model="settings.general.documentParsingMode"
+                  class="billing-select"
+                  aria-label="文档解析方式"
+                  @change="void persistCurrentSettings()"
+                >
+                  <option value="auto">自动（推荐）</option>
+                  <option value="local">仅本地解析</option>
+                  <option value="api">优先模型 API</option>
+                </select>
+              </div>
             </div>
           </section>
 
@@ -2291,6 +2309,17 @@ label select:focus {
 }
 .switch-row input[type='checkbox']:checked::after {
   transform: translate(14px, -50%);
+}
+.document-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0 2px;
+}
+.document-mode-row .billing-select {
+  width: 132px;
+  flex-shrink: 0;
 }
 
 /* ---- 本地令牌 ---- */

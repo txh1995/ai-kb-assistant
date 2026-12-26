@@ -106,6 +106,10 @@ export default defineBackground(() => {
     });
   }
 
+  function isSupportedPageUrl(url?: string | null): boolean {
+    return Boolean(url) && /^(?:https?|file):\/\//i.test(url ?? '');
+  }
+
   async function sendToTabWithInject<T = unknown>(tabId: number, message: unknown): Promise<T | undefined> {
     try {
       return (await browser.tabs.sendMessage(tabId, message)) as T;
@@ -333,8 +337,8 @@ export default defineBackground(() => {
     if (tab?.id == null) {
       return { ok: false, error: { code: 'NO_TAB', message: '无活动标签页' } };
     }
-    if (!/^https?:\/\//i.test(tab.url ?? '')) {
-      const message = '当前页面不支持截图，请切换到普通网页后重试';
+    if (!isSupportedPageUrl(tab.url)) {
+      const message = '当前页面不支持截图，请切换到普通网页（http/https/file）后重试';
       await saveCaptureResult({ mode, text: '', error: message });
       return { ok: false, error: { code: 'CAPTURE_UNAVAILABLE', message } };
     }
@@ -421,7 +425,7 @@ export default defineBackground(() => {
           result = (await request(
             'POST',
             '/tools/image-enhance',
-            { image: msg.imageUrl },
+            { image: msg.imageUrl, filename: msg.filename },
             240000,
           )) as { image: string; filename?: string };
         } catch (e) {
@@ -454,12 +458,12 @@ export default defineBackground(() => {
       return (async (): Promise<RuntimeResponse> => {
         pageTranslateAbort = false;
         const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-        if (tab?.id == null || !/^https?:\/\//i.test(tab.url ?? '')) {
+        if (tab?.id == null || !isSupportedPageUrl(tab.url)) {
           return {
             ok: false,
             error: {
               code: 'CAPTURE_UNAVAILABLE',
-              message: '当前页面不支持整页翻译，请切换到普通网页后重试',
+              message: '当前页面不支持整页翻译，请切换到普通网页（http/https/file）后重试',
             },
           };
         }
@@ -686,7 +690,7 @@ export default defineBackground(() => {
   async function injectShortcutListener(tabId: number): Promise<void> {
     try {
       const tab = await browser.tabs.get(tabId);
-      if (!tab.url || !/^https?:\/\//.test(tab.url)) return;
+      if (!isSupportedPageUrl(tab.url)) return;
       await browser.scripting.executeScript({
         target: { tabId },
         files: ['/content-scripts/content.js', '/content-scripts/capture.js'],
@@ -697,9 +701,9 @@ export default defineBackground(() => {
   }
 
   async function injectIntoTabs() {
-    const tabs = await browser.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+    const tabs = await browser.tabs.query({});
     for (const tab of tabs) {
-      if (tab.id != null) await injectShortcutListener(tab.id);
+      if (tab.id != null && isSupportedPageUrl(tab.url)) await injectShortcutListener(tab.id);
     }
   }
 

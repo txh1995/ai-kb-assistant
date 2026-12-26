@@ -59,7 +59,18 @@ class BrowserPlanRequest(BaseModel):
 
 
 class BrowserStep(BaseModel):
-    action: Literal["click", "input", "scroll", "navigate", "back", "wait", "extract"]
+    action: Literal[
+        "click",
+        "input",
+        "select",
+        "hover",
+        "press",
+        "scroll",
+        "navigate",
+        "back",
+        "wait",
+        "extract",
+    ]
     target: str | None = None
     text: str | None = None
     value: str | None = None

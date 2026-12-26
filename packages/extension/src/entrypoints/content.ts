@@ -8,7 +8,17 @@ declare global {
 }
 
 interface BrowserStep {
-  action: 'click' | 'input' | 'scroll' | 'navigate' | 'back' | 'wait' | 'extract';
+  action:
+    | 'click'
+    | 'input'
+    | 'select'
+    | 'hover'
+    | 'press'
+    | 'scroll'
+    | 'navigate'
+    | 'back'
+    | 'wait'
+    | 'extract';
   target?: string | null;
   text?: string | null;
   value?: string | null;
@@ -404,6 +414,102 @@ async function executeStep(step: BrowserStep): Promise<BrowserStepResult> {
         await delay(200);
         return { ok: true, message: `已填入：${value.slice(0, 60)}`, url: location.href };
       }
+      case 'hover': {
+        const target = findTarget(step.target, step.text);
+        if (!target) {
+          return { ok: false, error: `未找到要悬停的元素（${step.target ?? step.text ?? '未知目标'}）` };
+        }
+        highlight(target);
+        target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+        await delay(150);
+        const rect = target.getBoundingClientRect();
+        const init: MouseEventInit = {
+          bubbles: true,
+          cancelable: true,
+          clientX: rect.left + rect.width / 2,
+          clientY: rect.top + rect.height / 2,
+        };
+        target.dispatchEvent(new MouseEvent('mouseover', init));
+        target.dispatchEvent(new MouseEvent('mouseenter', { ...init, bubbles: false }));
+        target.dispatchEvent(new MouseEvent('mousemove', init));
+        await delay(300);
+        return { ok: true, message: `已悬停在：${elementLabel(target)}`, url: location.href };
+      }
+      case 'select': {
+        let target = findTarget(step.target, step.text);
+        if (!target && !step.target) {
+          const active = document.activeElement;
+          target =
+            active instanceof HTMLSelectElement && isVisible(active)
+              ? active
+              : (Array.from(document.querySelectorAll('select')).find(isVisible) ?? null);
+        }
+        if (!(target instanceof HTMLSelectElement)) {
+          return { ok: false, error: `未找到下拉选择框（${step.target ?? step.text ?? '当前页面'}）` };
+        }
+        const wanted = (step.value ?? '').trim();
+        const option = Array.from(target.options).find(
+          (item) =>
+            item.value === wanted ||
+            item.textContent?.trim() === wanted ||
+            item.textContent?.trim().toLowerCase() === wanted.toLowerCase() ||
+            item.textContent?.trim().includes(wanted),
+        );
+        if (!option) {
+          return { ok: false, error: `下拉框中未找到选项：${wanted}` };
+        }
+        highlight(target);
+        target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+        await delay(150);
+        target.focus();
+        target.value = option.value;
+        target.dispatchEvent(new Event('input', { bubbles: true }));
+        target.dispatchEvent(new Event('change', { bubbles: true }));
+        await delay(200);
+        return {
+          ok: true,
+          message: `已选择：${option.textContent?.trim() || option.value}`,
+          url: location.href,
+        };
+      }
+      case 'press': {
+        const keyAliases: Record<string, string> = {
+          回车: 'Enter',
+          换行: 'Enter',
+          确定: 'Enter',
+          空格: ' ',
+          上: 'ArrowUp',
+          下: 'ArrowDown',
+          左: 'ArrowLeft',
+          右: 'ArrowRight',
+          退格: 'Backspace',
+          删除: 'Delete',
+          制表: 'Tab',
+        };
+        const rawKey = (step.value ?? step.text ?? '').trim();
+        const key = keyAliases[rawKey] ?? rawKey;
+        if (!key) return { ok: false, error: '缺少要按下的按键' };
+        const target = findTarget(step.target, step.text) ?? document.activeElement ?? document.body;
+        if (!(target instanceof Element)) return { ok: false, error: '当前页面无法发送按键' };
+        const init: KeyboardEventInit = {
+          key,
+          code: key === ' ' ? 'Space' : key,
+          bubbles: true,
+          cancelable: true,
+        };
+        target.dispatchEvent(new KeyboardEvent('keydown', init));
+        target.dispatchEvent(new KeyboardEvent('keypress', init));
+        target.dispatchEvent(new KeyboardEvent('keyup', init));
+        if (key === 'Enter') {
+          if (target instanceof HTMLInputElement && target.form) {
+            target.form.requestSubmit();
+          } else if (target instanceof HTMLButtonElement || target instanceof HTMLAnchorElement) {
+            target.click();
+          }
+        }
+        await delay(400);
+        return { ok: true, message: `已按下按键：${key}`, url: location.href };
+      }
       case 'scroll': {
         const direction = (step.text ?? 'down').toLowerCase();
         if (direction.includes('top')) window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -754,9 +860,22 @@ function startImagePicker(): void {
   };
 }
 
+/** 从图片地址提取原始文件名，供下载时沿用原图名称。 */
+function filenameFromImageUrl(imageUrl: string): string | undefined {
+  if (!imageUrl || imageUrl.startsWith('data:')) return undefined;
+  try {
+    const pathname = new URL(imageUrl, location.href).pathname;
+    const base = decodeURIComponent(pathname.split('/').pop() ?? '').trim();
+    return base || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** 把选中的图片地址传给后台模型处理，完成后由后台下载到本地并更新提示框状态。 */
 async function startImageEnhance(imageUrl: string, anchor: PopupAnchor | null): Promise<void> {
   if (!imageUrl) return;
+  const filename = filenameFromImageUrl(imageUrl);
   let cancelled = false;
   showPagePopup({
     title: '图片高清修复',
@@ -771,6 +890,7 @@ async function startImageEnhance(imageUrl: string, anchor: PopupAnchor | null): 
     const response = (await browser.runtime.sendMessage({
       kind: 'imageEnhanceRequest',
       imageUrl,
+      filename,
     })) as { ok?: boolean; data?: { filename?: string }; error?: { message?: string } };
     if (cancelled) return;
     if (!response?.ok) {

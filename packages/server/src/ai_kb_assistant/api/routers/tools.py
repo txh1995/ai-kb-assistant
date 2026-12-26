@@ -779,10 +779,18 @@ def image_enhance(
         ) from exc
 
     data_url = f"data:image/png;base64,{base64.b64encode(enhanced).decode('ascii')}"
+    source_name = (payload.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    stem = source_name.rsplit(".", 1)[0].strip() if "." in source_name else source_name.strip()
+    stem = re.sub(r'[\\/:*?"<>|\s]+', "_", stem).strip("._")
+    filename = (
+        f"{stem[:60]}-enhanced.png"
+        if stem
+        else f"ai-enhance-{int(time.time())}.png"
+    )
     return ImageEnhanceResponse(
         image=data_url,
         prompt=prompt,
-        filename=f"ai-enhance-{int(time.time())}.png",
+        filename=filename,
         scale=scale,
         width=width,
         height=height,
