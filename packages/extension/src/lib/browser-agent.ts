@@ -70,7 +70,7 @@ async function sendToTab<T>(tabId: number, message: unknown): Promise<T> {
     try {
       await browser.scripting.executeScript({
         target: { tabId },
-        files: ['/content-scripts/content.js'],
+        files: ['/content-scripts/content.js', '/content-scripts/capture.js'],
       });
     } catch {
       throw new Error('无法连接当前页面，请刷新页面后重试');

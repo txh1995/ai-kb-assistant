@@ -110,11 +110,11 @@ export default defineBackground(() => {
     try {
       return (await browser.tabs.sendMessage(tabId, message)) as T;
     } catch {
-      // 扩展更新后旧标签页可能尚未注入内容脚本，补注入后重试一次
+      // 扩展安装/更新后旧标签页可能尚未注入内容脚本，补注入全部内容脚本后重试一次
       try {
         await browser.scripting.executeScript({
           target: { tabId },
-          files: ['/content-scripts/content.js'],
+          files: ['/content-scripts/content.js', '/content-scripts/capture.js'],
         });
         return (await browser.tabs.sendMessage(tabId, message)) as T;
       } catch {
@@ -664,7 +664,7 @@ export default defineBackground(() => {
       if (!tab.url || !/^https?:\/\//.test(tab.url)) return;
       await browser.scripting.executeScript({
         target: { tabId },
-        files: ['/content-scripts/content.js'],
+        files: ['/content-scripts/content.js', '/content-scripts/capture.js'],
       });
     } catch {
       // 页面不可注入或已由 manifest 注入时忽略

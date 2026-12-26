@@ -46,7 +46,7 @@ export default defineConfig({
       'contextMenus',
       'downloads',
     ],
-    host_permissions: ['http://127.0.0.1:8000/*'],
+    host_permissions: ['http://127.0.0.1:8000/*', '<all_urls>'],
     action: { default_title: '打开 AI Assistant' },
     // 默认组合键由 Chrome 原生命令处理；设置页自定义的其它组合键由内容脚本监听。
     commands: {
