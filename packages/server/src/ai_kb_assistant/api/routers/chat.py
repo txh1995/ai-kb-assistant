@@ -2,6 +2,7 @@
 
 import base64
 import json
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -17,6 +18,7 @@ from ...config import Settings, get_settings
 from ...core.documents import extract_document_text
 from ...core.llm import chat_endpoint
 from ...core.ocr import extract_text
+from ...core.search import format_search_results, search_web
 from ...core.settings import load_settings
 from ...db.models import Message, SessionModel, utcnow
 from ...db.session import engine, get_session
@@ -332,6 +334,50 @@ def _format_attachments(
     return "\n\n".join(sections)
 
 
+def _apply_deep_thinking(
+    upstream: dict[str, Any],
+    base_url: str,
+    provider_type: str,
+    model: str,
+    anthropic: bool,
+    enabled: bool,
+) -> None:
+    """按厂商/模型能力附加推理参数；不支持的模型仍通过系统提示引导深入思考。"""
+    if not enabled:
+        return
+    lowered_model = model.lower()
+    lowered_base = base_url.lower()
+    if anthropic:
+        if re.search(r"claude-(?:3[.-]7|4|sonnet-4|opus-4)", lowered_model):
+            upstream["max_tokens"] = max(int(upstream.get("max_tokens") or 4096), 6144)
+            upstream["thinking"] = {"type": "enabled", "budget_tokens": 2048}
+        return
+    if provider_type == "local" or "11434" in lowered_base or "ollama" in lowered_base:
+        if re.search(r"r1|reason|think|qwen3|qwq|deepseek-v3", lowered_model):
+            upstream["think"] = True
+        return
+    if "openrouter" in lowered_base:
+        upstream["reasoning"] = {"effort": "medium"}
+        return
+    if "api.openai.com" in lowered_base:
+        if re.search(r"(?:^|[/_-])(?:o1|o3|o4|gpt-5)", lowered_model):
+            upstream["reasoning_effort"] = "medium"
+        return
+    if "api.x.ai" in lowered_base:
+        if re.search(r"grok-(?:3|4)", lowered_model):
+            upstream["reasoning_effort"] = "high"
+        return
+    if "dashscope" in lowered_base or "aliyuncs.com" in lowered_base:
+        if "qwen3" in lowered_model or "thinking" in lowered_model:
+            upstream["enable_thinking"] = True
+        return
+    if "moonshot" in lowered_base:
+        if "kimi-k2" in lowered_model or "thinking" in lowered_model:
+            upstream["thinking"] = {"type": "enabled"}
+        return
+    # deepseek 等厂商：推理模型本身就会输出思考过程，普通模型依靠系统提示引导
+
+
 @router.post("/completions")
 def chat_completions(
     payload: ChatRequest,
@@ -402,6 +448,21 @@ def chat_completions(
         .order_by(col(Message.created_at).asc())
     ).all()
     system_parts = ["请进行深入思考后作答。"] if payload.deep_thinking else []
+    search_context = ""
+    if payload.web_search:
+        try:
+            results = search_web(payload.content, limit=5)
+        except Exception:  # noqa: BLE001 - 搜索异常时不影响正常对话
+            results = []
+        if results:
+            search_context = "\n\n" + format_search_results(payload.content, results)
+            system_parts.append(
+                "已附带实时联网搜索结果，请优先依据搜索结果回答，并在引用信息后标注来源链接。"
+            )
+        else:
+            system_parts.append(
+                "联网搜索未返回可用结果，请明确告知用户当前无法联网检索，并基于已有知识谨慎回答。"
+            )
     messages: list[dict[str, str]] = []
     for item in history:
         if item.id in (user_id, assistant_id) or not item.content or item.status == "error":
@@ -415,7 +476,7 @@ def chat_completions(
                     "content": item.content,
                 }
             )
-    messages.append({"role": "user", "content": user_content})
+    messages.append({"role": "user", "content": user_content + search_context})
 
     base_url = chosen.baseUrl.rstrip("/")
     api_key = chosen.apiKey or (config.official_api_key if chosen.type == "official" else "ollama")
@@ -438,6 +499,14 @@ def chat_completions(
             )
             + messages,
         }
+    _apply_deep_thinking(
+        upstream,
+        base_url,
+        chosen.type,
+        model,
+        anthropic,
+        bool(payload.deep_thinking),
+    )
     provider_id = chosen.id
     provider_type = chosen.type
 

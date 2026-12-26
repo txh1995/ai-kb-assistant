@@ -13,6 +13,7 @@ export default tseslint.config(
       '**/.output/**',
       '**/.wxt/**',
       '**/coverage/**',
+      '**/release/**',
       '**/*.d.ts',
       'packages/shared/src/protocol.ts',
     ],

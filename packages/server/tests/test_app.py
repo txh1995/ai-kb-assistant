@@ -881,6 +881,112 @@ class SessionAndChatTestCase(unittest.TestCase):
         detail = get_session_detail(session_id, db=self.session)
         self.assertEqual(detail.messages[-1].status, "stopped")
 
+    def test_chat_web_search_injects_results_into_user_message(self) -> None:
+        from ai_kb_assistant.core.search import SearchResult
+
+        with (
+            patch.object(chat_router, "engine", self.engine),
+            patch.object(
+                chat_router,
+                "search_web",
+                return_value=[
+                    SearchResult(title="示例结果", url="https://example.com/a", snippet="摘要内容")
+                ],
+            ) as search,
+            patch.object(
+                chat_router,
+                "_iter_upstream",
+                return_value=iter([("根据搜索结果回答", "", None)]),
+            ) as upstream,
+        ):
+            response = chat_router.chat_completions(
+                ChatRequest(content="查询报名时间", web_search=True, provider="local"),
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+            chunks = asyncio.run(self._collect(response.body_iterator))
+
+        self.assertIn("根据搜索结果回答", "".join(chunks))
+        search.assert_called_once()
+        payload = upstream.call_args.args[2]
+        user_message = payload["messages"][-1]["content"]
+        self.assertIn("示例结果", user_message)
+        self.assertIn("https://example.com/a", user_message)
+        self.assertIn("查询报名时间", user_message)
+
+    def test_deep_thinking_sets_provider_parameters(self) -> None:
+        openai_payload: dict[str, object] = {"model": "o3-mini", "max_tokens": 4096}
+        chat_router._apply_deep_thinking(
+            openai_payload,
+            "https://api.openai.com/v1",
+            "official",
+            "o3-mini",
+            False,
+            True,
+        )
+        self.assertEqual(openai_payload["reasoning_effort"], "medium")
+
+        qwen_payload: dict[str, object] = {"model": "qwen3-plus"}
+        chat_router._apply_deep_thinking(
+            qwen_payload,
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "official",
+            "qwen3-plus",
+            False,
+            True,
+        )
+        self.assertTrue(qwen_payload["enable_thinking"])
+
+        claude_payload: dict[str, object] = {"model": "claude-sonnet-4", "max_tokens": 4096}
+        chat_router._apply_deep_thinking(
+            claude_payload,
+            "https://api.anthropic.com/v1",
+            "official",
+            "claude-sonnet-4",
+            True,
+            True,
+        )
+        self.assertEqual(claude_payload["thinking"], {"type": "enabled", "budget_tokens": 2048})
+        self.assertEqual(claude_payload["max_tokens"], 6144)
+
+        plain_payload: dict[str, object] = {"model": "deepseek-chat"}
+        chat_router._apply_deep_thinking(
+            plain_payload,
+            "https://api.deepseek.com",
+            "official",
+            "deepseek-chat",
+            False,
+            True,
+        )
+        self.assertEqual(plain_payload, {"model": "deepseek-chat"})
+
+
+class WebSearchParseTestCase(unittest.TestCase):
+    def test_parse_bing_results(self) -> None:
+        from ai_kb_assistant.core.search import _parse_bing
+
+        page = (
+            '<ol><li class="b_algo"><h2><a href="https://example.com/news">报名通知</a></h2>'
+            "<p>报名时间为 9 月 1 日。</p></li></ol>"
+        )
+        results = _parse_bing(page, 5)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].title, "报名通知")
+        self.assertEqual(results[0].url, "https://example.com/news")
+        self.assertIn("9 月 1 日", results[0].snippet)
+
+    def test_parse_duckduckgo_results(self) -> None:
+        from ai_kb_assistant.core.search import _parse_duckduckgo
+
+        page = (
+            '<a class="result__a" href="https://example.com/b">另一条结果</a>'
+            '<a class="result__snippet">摘要文字</a>'
+        )
+        results = _parse_duckduckgo(page, 5)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].url, "https://example.com/b")
+        self.assertEqual(results[0].snippet, "摘要文字")
+
 
 class OcrAndTranslateTestCase(unittest.TestCase):
     IMAGE = "data:image/png;base64,AAAA"

@@ -3,6 +3,7 @@ dist
 .output
 .wxt
 coverage
+release
 pnpm-lock.yaml
 docs
 packages/shared/src/protocol.ts

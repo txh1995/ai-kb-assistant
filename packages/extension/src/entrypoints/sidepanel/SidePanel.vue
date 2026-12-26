@@ -446,10 +446,6 @@ function onSessionDeleted(sessionId: string) {
 watch(view, (next) => {
   if (next === 'chat') {
     void getSettings().then((settings) => {
-      deepThinking.value =
-        Boolean(settings.model.reasoningLevel) &&
-        settings.model.reasoningLevel !== '关闭' &&
-        settings.model.reasoningLevel !== '标准推理';
       activeModel.value = settings.model.model || '';
       activeProvider.value = settings.general.providers[0]?.type;
     });
@@ -462,10 +458,8 @@ onMounted(async () => {
   activeModel.value = settings.model.model || '';
   activeProvider.value = settings.general.providers[0]?.type;
   startShortcutListener(() => (view.value === 'settings' ? [] : shortcutBindings));
-  deepThinking.value =
-    Boolean(settings.model.reasoningLevel) &&
-    settings.model.reasoningLevel !== '关闭' &&
-    settings.model.reasoningLevel !== '标准推理';
+  deepThinking.value = false;
+  webSearch.value = false;
   messages.value = [];
   window.addEventListener('keydown', onGlobalKeydown, true);
 
