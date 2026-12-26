@@ -14,10 +14,12 @@ from PIL import Image
 
 from ..config import PROJECT_ROOT
 
-DEFAULT_MODEL_URL = (
-    "https://huggingface.co/AXERA-TECH/SuperResolution/resolve/"
-    "b5f9fc9d333b3f10422f5575985bfc435eb40885/model_convert/onnx/espcn_x2_T9.onnx"
+_MODEL_FILE = "AXERA-TECH/SuperResolution/resolve/b5f9fc9d333b3f10422f5575985bfc435eb40885/model_convert/onnx/espcn_x2_T9.onnx"
+DEFAULT_MODEL_URLS = (
+    f"https://hf-mirror.com/{_MODEL_FILE}",
+    f"https://huggingface.co/{_MODEL_FILE}",
 )
+DEFAULT_MODEL_URL = DEFAULT_MODEL_URLS[0]
 DEFAULT_MODEL_PATH = PROJECT_ROOT / "data" / "models" / "espcn_x2_T9.onnx"
 MIN_MODEL_BYTES = 20_000
 MAX_MODEL_BYTES = 50 * 1024 * 1024
@@ -25,6 +27,27 @@ MAX_SOURCE_PIXELS = 8_000_000
 DOWNLOAD_COOLDOWN = 600
 _download_failed_at = 0.0
 _sessions: dict[str, object] = {}
+_status: dict[str, str] = {"used": "false", "reason": "", "model": ""}
+
+
+def last_super_resolution_status() -> dict[str, str]:
+    """返回最近一次本地 AI 超分的执行状态，供接口向用户说明是否真实使用 AI 超分。"""
+    return dict(_status)
+
+
+def reset_super_resolution_status() -> None:
+    """重置状态，避免上一次修复的结果影响本次诊断。"""
+    _set_status(False, "")
+
+
+def restore_super_resolution_status(status: dict[str, str]) -> None:
+    """恢复上一次成功的超分状态（用于链式超分第二次失败时保留诊断）。"""
+    _set_status(status.get("used") == "true", status.get("reason", ""), status.get("model", ""))
+
+
+def _set_status(used: bool, reason: str = "", model: str = "") -> None:
+    global _status
+    _status = {"used": "true" if used else "false", "reason": reason, "model": model}
 
 
 def _ensure_model(model_path: str | None, model_url: str | None) -> Path | None:
@@ -35,23 +58,30 @@ def _ensure_model(model_path: str | None, model_url: str | None) -> Path | None:
             return path
     except OSError:
         pass
-    url = (model_url or os.environ.get("LOCAL_SR_MODEL_URL") or DEFAULT_MODEL_URL).strip()
-    if not url:
+    configured = (model_url or os.environ.get("LOCAL_SR_MODEL_URL") or "").strip()
+    urls = (configured,) if configured else DEFAULT_MODEL_URLS
+    if not urls:
         return None
     if time.time() - _download_failed_at < DOWNLOAD_COOLDOWN:
         return None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        request = urllib.request.Request(url, headers={"User-Agent": "ai-kb-assistant"})
-        with urllib.request.urlopen(request, timeout=30) as response:
-            data = response.read(MAX_MODEL_BYTES + 1)
-        if len(data) < MIN_MODEL_BYTES or len(data) > MAX_MODEL_BYTES:
-            raise ValueError("超分模型文件大小异常")
-        temp_path = path.with_suffix(path.suffix + ".tmp")
-        temp_path.write_bytes(data)
-        temp_path.replace(path)
-        _download_failed_at = 0.0
-        return path
+        last_error: Exception | None = None
+        for url in urls:
+            try:
+                request = urllib.request.Request(url, headers={"User-Agent": "ai-kb-assistant"})
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    data = response.read(MAX_MODEL_BYTES + 1)
+                if len(data) < MIN_MODEL_BYTES or len(data) > MAX_MODEL_BYTES:
+                    raise ValueError("超分模型文件大小异常")
+                temp_path = path.with_suffix(path.suffix + ".tmp")
+                temp_path.write_bytes(data)
+                temp_path.replace(path)
+                _download_failed_at = 0.0
+                return path
+            except Exception as exc:  # noqa: BLE001 - 依次尝试下一个镜像地址
+                last_error = exc
+        raise last_error or RuntimeError("超分模型下载失败")
     except Exception:  # noqa: BLE001 - 下载失败时进入冷却并回退传统放大
         _download_failed_at = time.time()
         return None
@@ -207,31 +237,38 @@ def super_resolve_local(
     try:
         import numpy as np
     except Exception:  # noqa: BLE001
+        _set_status(False, "本地缺少 numpy/onnx 运行环境")
         return None
     try:
         with Image.open(io.BytesIO(image_bytes)) as source:
             source.load()
             width, height = source.size
             if width < 64 or height < 64 or width * height > MAX_SOURCE_PIXELS:
+                _set_status(False, "图片尺寸超出本地 AI 超分支持范围")
                 return None
             has_alpha = source.mode in ("RGBA", "LA")
             rgb = source.convert("RGB")
             alpha = source.convert("RGBA").getchannel("A") if has_alpha else None
     except Exception:  # noqa: BLE001
+        _set_status(False, "图片内容无法识别，无法进行本地 AI 超分")
         return None
 
     model_file = _ensure_model(model_path, model_url)
     if model_file is None:
+        _set_status(False, "本地超分模型未就绪，请检查网络或配置 LOCAL_SR_MODEL_PATH")
         return None
     session = _load_session(model_file)
     if session is None:
+        _set_status(False, "本地超分模型加载失败，请检查模型文件或 onnxruntime 安装", str(model_file))
         return None
     try:
         input_meta = session.get_inputs()[0]  # type: ignore[attr-defined]
         shape = list(input_meta.shape)
     except Exception:  # noqa: BLE001
+        _set_status(False, "本地超分模型输入格式不兼容", str(model_file))
         return None
     if len(shape) != 4:
+        _set_status(False, "本地超分模型输入维度不兼容", str(model_file))
         return None
     if isinstance(shape[1], int) and shape[1] in (1, 3):
         nhwc = False
@@ -242,6 +279,7 @@ def super_resolve_local(
         channels = shape[3]
         fixed_h_raw, fixed_w_raw = shape[1], shape[2]
     else:
+        _set_status(False, "本地超分模型通道格式不兼容", str(model_file))
         return None
     fixed_h = fixed_h_raw if isinstance(fixed_h_raw, int) and fixed_h_raw > 0 else None
     fixed_w = fixed_w_raw if isinstance(fixed_w_raw, int) and fixed_w_raw > 0 else None
@@ -253,6 +291,7 @@ def super_resolve_local(
             y_arr = np.asarray(y, dtype=np.float32) / 255.0
             out_y = _infer_plane(session, input_meta, y_arr, 1, nhwc, fixed_h, fixed_w)
             if out_y is None:
+                _set_status(False, "本地超分模型推理失败", str(model_file))
                 return None
             out_y = np.clip(out_y, 0.0, 1.0)
             oy, ox = out_y.shape[:2]
@@ -264,6 +303,7 @@ def super_resolve_local(
             rgb_arr = np.asarray(rgb, dtype=np.float32) / 255.0
             out_rgb = _infer_plane(session, input_meta, rgb_arr, 3, nhwc, fixed_h, fixed_w)
             if out_rgb is None:
+                _set_status(False, "本地超分模型推理失败", str(model_file))
                 return None
             out_rgb = np.clip(out_rgb, 0.0, 1.0)
             result = Image.fromarray((out_rgb * 255.0).astype("uint8"), mode="RGB")
@@ -272,6 +312,8 @@ def super_resolve_local(
             result.putalpha(alpha)
         output = io.BytesIO()
         result.save(output, format="PNG")
+        _set_status(True, "", str(model_file))
         return output.getvalue(), result.width, result.height
     except Exception:  # noqa: BLE001
+        _set_status(False, "本地超分模型推理时出错", str(model_file))
         return None

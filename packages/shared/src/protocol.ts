@@ -715,6 +715,13 @@ export interface components {
              * @default 0
              */
             height: number;
+            /**
+             * Method
+             * @default local-lanczos
+             */
+            method: string;
+            /** Warning */
+            warning?: string | null;
         };
         /** MessageRead */
         MessageRead: {

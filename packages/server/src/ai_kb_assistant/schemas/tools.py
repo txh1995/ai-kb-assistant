@@ -63,3 +63,5 @@ class ImageEnhanceResponse(BaseModel):
     scale: int = 2
     width: int = 0
     height: int = 0
+    method: str = "local-lanczos"
+    warning: str | None = None

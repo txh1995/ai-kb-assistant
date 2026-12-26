@@ -6,6 +6,7 @@ import mimetypes
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Sequence
@@ -25,6 +26,10 @@ from ...core.image_tools import (
 from ...core.llm import chat_endpoint, resolve_official_provider
 from ...core.ocr import extract_lines, extract_text
 from ...core.settings import load_settings
+from ...core.super_resolution import (
+    last_super_resolution_status,
+    reset_super_resolution_status,
+)
 from ...db.session import get_session
 from ...schemas import (
     ImageEnhanceRequest,
@@ -515,7 +520,16 @@ def _load_image_bytes(image: str) -> tuple[bytes, str]:
             raise ValueError("图片过大，无法处理")
         return data, mime
     if value.startswith(("http://", "https://")):
-        request = urllib.request.Request(value, headers={"User-Agent": "ai-kb-assistant"})
+        parsed = urllib.parse.urlparse(value)
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            ),
+            "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+            "Referer": f"{parsed.scheme}://{parsed.netloc}/",
+        }
+        request = urllib.request.Request(value, headers=headers)
         with urllib.request.urlopen(request, timeout=20) as response:
             data = response.read(MAX_IMAGE_BYTES + 1)
             if len(data) > MAX_IMAGE_BYTES:
@@ -676,14 +690,7 @@ def _resolve_image_endpoint(
     image_model: str,
     preferred_provider_id: str = "",
 ) -> tuple[str, str] | None:
-    """解析图片模型使用的服务地址与 Key，支持独立图片服务与指定提供商。"""
-    if config.official_image_base_url and (
-        config.official_image_api_key or config.official_api_key
-    ):
-        return (
-            config.official_image_base_url.rstrip("/"),
-            config.official_image_api_key or config.official_api_key or "",
-        )
+    """解析图片模型使用的服务地址与 Key，设置页显式选择的提供商优先于环境变量兜底。"""
     candidates = list(providers or [])
     if preferred_provider_id:
         preferred = next(
@@ -696,6 +703,13 @@ def _resolve_image_endpoint(
                 preferred.baseUrl.rstrip("/"),
                 preferred.apiKey or config.official_api_key or "",
             )
+    if config.official_image_base_url and (
+        config.official_image_api_key or config.official_api_key
+    ):
+        return (
+            config.official_image_base_url.rstrip("/"),
+            config.official_image_api_key or config.official_api_key or "",
+        )
     lowered_model = image_model.lower()
     if lowered_model.startswith(("gpt-image", "dall-e")):
         preferred = next(
@@ -749,6 +763,20 @@ def _parse_generated_image(body: dict[str, Any]) -> bytes | None:
     return None
 
 
+def _brief_http_error(raw: str) -> str:
+    """从厂商错误响应体中提取简短中文可读原因。"""
+    try:
+        body = json.loads(raw)
+        error = body.get("error") if isinstance(body, dict) else None
+        if isinstance(error, dict) and isinstance(error.get("message"), str):
+            return error["message"][:160]
+        if isinstance(body, dict) and isinstance(body.get("message"), str):
+            return body["message"][:160]
+    except ValueError:
+        pass
+    return (raw or "").strip()[:120] or "未知上游错误"
+
+
 def _regenerate_with_model(
     image_bytes: bytes,
     mime: str,
@@ -758,6 +786,7 @@ def _regenerate_with_model(
     config: AppSettings | None,
     image_model_override: str = "",
     image_provider_override: str = "",
+    errors: list[str] | None = None,
 ) -> bytes | None:
     """用支持图像重绘的模型读取内容后重新生成高清无水印图片；不支持时返回 None。"""
     cfg = config if isinstance(config, AppSettings) else get_settings()
@@ -785,52 +814,55 @@ def _regenerate_with_model(
     headers = {"Authorization": f"Bearer {api_key}"}
     ext = "jpg" if mime in ("image/jpeg", "image/jpg") else "png"
 
-    # 优先走图像编辑接口，在保留原图内容的基础上重绘
-    try:
-        body, content_type = _encode_multipart(
-            {
-                "model": model,
-                "prompt": prompt,
-                "n": "1",
-                "response_format": "b64_json",
-            },
-            [("image", f"source.{ext}", mime or "image/png", image_bytes)],
-        )
-        request = urllib.request.Request(
-            f"{root}/images/edits",
-            data=body,
-            headers={"Content-Type": content_type, **headers},
-            method="POST",
-        )
-        with urllib.request.urlopen(request, timeout=120) as response:
-            result = _parse_generated_image(json.loads(response.read().decode("utf-8")))
-            if result and 0 < len(result) <= MAX_IMAGE_BYTES:
-                return result
-    except (urllib.error.URLError, OSError, ValueError, TypeError):
-        pass
+    def attempt(use_edits: bool, include_response_format: bool) -> bytes | None:
+        label = "图像编辑" if use_edits else "图像生成"
+        fields = {"model": model, "prompt": prompt, "n": "1"}
+        if include_response_format:
+            fields["response_format"] = "b64_json"
+        if use_edits:
+            body, content_type = _encode_multipart(
+                fields, [("image", f"source.{ext}", mime or "image/png", image_bytes)]
+            )
+            request = urllib.request.Request(
+                f"{root}/images/edits",
+                data=body,
+                headers={"Content-Type": content_type, **headers},
+                method="POST",
+            )
+        else:
+            json_body: dict[str, Any] = {"model": model, "prompt": prompt, "n": 1}
+            if include_response_format:
+                json_body["response_format"] = "b64_json"
+            request = urllib.request.Request(
+                f"{root}/images/generations",
+                data=json.dumps(json_body).encode("utf-8"),
+                headers={"Content-Type": "application/json", **headers},
+                method="POST",
+            )
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                result = _parse_generated_image(json.loads(response.read().decode("utf-8")))
+                if result and 0 < len(result) <= MAX_IMAGE_BYTES:
+                    return result
+            if errors is not None:
+                errors.append(f"{label}接口未返回可用图片")
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", errors="replace")
+            if errors is not None:
+                errors.append(f"{label}接口 HTTP {exc.code}：{_brief_http_error(raw)}")
+            if exc.code in (400, 422) and include_response_format:
+                return attempt(use_edits, False)
+        except (urllib.error.URLError, OSError, ValueError, TypeError) as exc:
+            if errors is not None:
+                errors.append(f"{label}接口不可用：{type(exc).__name__}")
+        return None
 
+    # 优先走图像编辑接口，在保留原图内容的基础上重绘；不支持 response_format 时自动重试
+    result = attempt(True, True)
+    if result is not None:
+        return result
     # 部分兼容接口只提供文生图：用模型读取的内容描述重新生成
-    try:
-        request = urllib.request.Request(
-            f"{root}/images/generations",
-            data=json.dumps(
-                {
-                    "model": model,
-                    "prompt": prompt,
-                    "n": 1,
-                    "response_format": "b64_json",
-                }
-            ).encode("utf-8"),
-            headers={"Content-Type": "application/json", **headers},
-            method="POST",
-        )
-        with urllib.request.urlopen(request, timeout=120) as response:
-            result = _parse_generated_image(json.loads(response.read().decode("utf-8")))
-            if result and 0 < len(result) <= MAX_IMAGE_BYTES:
-                return result
-    except (urllib.error.URLError, OSError, ValueError, TypeError):
-        pass
-    return None
+    return attempt(False, True)
 
 
 @router.post("/image-enhance", response_model=ImageEnhanceResponse)
@@ -860,13 +892,17 @@ def image_enhance(
             "IMAGE_FETCH_FAILED",
             f"获取页面图片失败：{exc}",
         ) from exc
+    image_data_url = f"data:{mime};base64,{base64.b64encode(image_bytes).decode('ascii')}"
 
+    warnings: list[str] = []
+    method = "local-lanczos"
     try:
         info = inspect_image(image_bytes)
-        plan = _plan_enhancement(info, prompt, payload.image, providers, cfg)
+        plan = _plan_enhancement(info, prompt, image_data_url, providers, cfg)
         source_width = int(info.get("width") or 0)
         source_height = int(info.get("height") or 0)
         scale = int(plan["scale"])
+        redraw_errors: list[str] = []
         regenerated = _regenerate_with_model(
             image_bytes,
             mime,
@@ -876,8 +912,10 @@ def image_enhance(
             cfg,
             image_model_override=db_image_model,
             image_provider_override=db_image_provider,
+            errors=redraw_errors,
         )
         if regenerated is not None:
+            method = "ai-redraw"
             enhanced, width, height = finalize_generated_image(
                 regenerated,
                 source_width,
@@ -885,6 +923,8 @@ def image_enhance(
                 sharpen=bool(plan["sharpen"]),
             )
         else:
+            if redraw_errors:
+                warnings.append(f"图片重绘未启用（{redraw_errors[-1]}），已改用本地修复")
             watermarks: list[tuple[float, float, float, float]] = []
             raw_watermark = plan.get("watermark")
             if isinstance(raw_watermark, tuple) and len(raw_watermark) == 4:
@@ -893,7 +933,8 @@ def image_enhance(
                 watermarks.extend(
                     item for item in raw_watermark if isinstance(item, tuple) and len(item) == 4
                 )
-            watermarks.extend(_detect_watermark_by_ocr(payload.image, info))
+            watermarks.extend(_detect_watermark_by_ocr(image_data_url, info))
+            reset_super_resolution_status()
             enhanced, width, height = enhance_image(
                 image_bytes,
                 scale=scale,
@@ -904,6 +945,12 @@ def image_enhance(
                 sr_model_path=cfg.local_sr_model_path,
                 sr_model_url=cfg.local_sr_model_url,
             )
+            sr_status = last_super_resolution_status()
+            if sr_status.get("used") == "true":
+                method = "local-ai-sr"
+            else:
+                reason = sr_status.get("reason") or "本地 AI 超分模型不可用"
+                warnings.append(f"未使用本地 AI 超分：{reason}（当前为 Lanczos 放大）")
     except ValueError as exc:
         raise api_error(
             status.HTTP_400_BAD_REQUEST,
@@ -934,4 +981,6 @@ def image_enhance(
         scale=scale,
         width=width,
         height=height,
+        method=method,
+        warning="；".join(warnings) or None,
     )

@@ -16,14 +16,14 @@ def _engine() -> RapidOCR:
     return RapidOCR()
 
 
-def preprocess_image_bytes(image_bytes: bytes) -> bytes:
-    """对截图做轻量预处理：小图放大、提升对比度并锐化，提高小字识别率。"""
+def preprocess_image_bytes_with_scale(image_bytes: bytes) -> tuple[bytes, float]:
+    """对截图做轻量预处理，返回 (处理后的字节, 放大倍数)，便于坐标换算回原图。"""
     try:
         with Image.open(io.BytesIO(image_bytes)) as source:
             source.load()
             width, height = source.size
             if width <= 0 or height <= 0 or width * height > MAX_PREPROCESS_PIXELS:
-                return image_bytes
+                return image_bytes, 1.0
             if source.mode in ("RGBA", "LA", "P"):
                 rgba = source.convert("RGBA")
                 background = Image.new("RGB", rgba.size, (255, 255, 255))
@@ -36,23 +36,30 @@ def preprocess_image_bytes(image_bytes: bytes) -> bytes:
             if longest < 1400:
                 scale = min(2.0, 1600 / longest)
             if scale > 1.05:
-                image = image.resize(
-                    (max(1, int(round(width * scale))), max(1, int(round(height * scale)))),
-                    Image.Resampling.LANCZOS,
-                )
+                resized_w = max(1, int(round(width * scale)))
+                resized_h = max(1, int(round(height * scale)))
+                image = image.resize((resized_w, resized_h), Image.Resampling.LANCZOS)
+                scale = resized_w / width
+            else:
+                scale = 1.0
             image = ImageEnhance.Contrast(image).enhance(1.08)
             image = image.filter(ImageFilter.UnsharpMask(radius=1.1, percent=100, threshold=3))
             output = io.BytesIO()
             image.save(output, format="PNG")
-            return output.getvalue()
+            return output.getvalue(), scale
     except Exception:  # noqa: BLE001 - 预处理失败时退回原图
-        return image_bytes
+        return image_bytes, 1.0
+
+
+def preprocess_image_bytes(image_bytes: bytes) -> bytes:
+    """对截图做轻量预处理：小图放大、提升对比度并锐化，提高小字识别率。"""
+    return preprocess_image_bytes_with_scale(image_bytes)[0]
 
 
 def extract_lines(image_data_url: str) -> list[dict[str, object]]:
     """识别图片文字并返回每行文本、置信度与像素坐标框。"""
     encoded = image_data_url.split(",", 1)[1] if "," in image_data_url else image_data_url
-    image_bytes = preprocess_image_bytes(base64.b64decode(encoded))
+    image_bytes, scale = preprocess_image_bytes_with_scale(base64.b64decode(encoded))
     result, _ = _engine()(image_bytes)
     lines: list[dict[str, object]] = []
     for item in result or []:
@@ -60,8 +67,8 @@ def extract_lines(image_data_url: str) -> list[dict[str, object]]:
             continue
         box = item[0] or []
         try:
-            xs = [float(point[0]) for point in box]
-            ys = [float(point[1]) for point in box]
+            xs = [float(point[0]) / scale for point in box]
+            ys = [float(point[1]) / scale for point in box]
         except (TypeError, ValueError, IndexError):
             continue
         if not xs or not ys:

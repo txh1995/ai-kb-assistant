@@ -2104,6 +2104,189 @@ class ImageEnhanceTestCase(unittest.TestCase):
         self.assertLess(box[0][0], 0.6)
         self.assertGreater(box[0][2], 0.9)
 
+    def test_image_enhance_passes_data_url_to_watermark_ocr(self) -> None:
+        with (
+            patch.object(tools_router, "_load_image_bytes", return_value=(self._sample_png(), "image/png")),
+            patch.object(tools_router, "_detect_watermark_by_ocr", return_value=[]) as detect,
+            patch.object(tools_router, "_regenerate_with_model", return_value=None),
+            patch.object(tools_router, "_plan_enhancement", return_value={"scale": 2, "sharpen": True}),
+        ):
+            result = tools_router.image_enhance(
+                ImageEnhanceRequest(image="https://example.com/photo.png"),
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        detect.assert_called_once()
+        self.assertTrue(detect.call_args.args[0].startswith("data:image/png;base64,"))
+        self.assertEqual(result.method, "local-lanczos")
+        self.assertIn("未使用本地 AI 超分", result.warning or "")
+
+    def test_resolve_image_endpoint_prefers_selected_provider_over_env(self) -> None:
+        config = ServerSettings(
+            api_token=PASSPHRASE,
+            official_image_base_url="https://env.example.com/v1",
+            official_image_api_key="sk-env",
+        )
+        providers = [
+            ProviderRead(
+                id="p-custom",
+                type="official",
+                name="Custom",
+                baseUrl="https://custom.example.com/v1",
+                model="gpt-image-1",
+                apiKey="sk-custom",
+            )
+        ]
+        self.assertEqual(
+            tools_router._resolve_image_endpoint(
+                providers, config, "gpt-image-1", preferred_provider_id="p-custom"
+            ),
+            ("https://custom.example.com/v1", "sk-custom"),
+        )
+
+    def test_regenerate_retries_without_response_format_and_reports_error(self) -> None:
+        import urllib.error
+
+        from ai_kb_assistant.schemas import ProviderRead
+
+        class _FakeResponse:
+            def __enter__(self) -> "_FakeResponse":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return b"{}"
+
+        calls: list[bytes] = []
+
+        def fake_urlopen(request: object, timeout: int = 120) -> _FakeResponse:
+            calls.append(request.data)  # type: ignore[attr-defined]
+            if len(calls) == 1:
+                raise urllib.error.HTTPError(
+                    "https://images.example.com/v1/images/edits",
+                    400,
+                    "Bad Request",
+                    {},
+                    __import__("io").BytesIO(
+                        json.dumps({"error": {"message": "不支持 response_format"}}, ensure_ascii=False).encode("utf-8")
+                    ),
+                )
+            raise urllib.error.HTTPError(
+                "https://images.example.com/v1/images/generations",
+                402,
+                "Payment Required",
+                {},
+                __import__("io").BytesIO(
+                    json.dumps({"error": {"message": "余额不足"}}, ensure_ascii=False).encode("utf-8")
+                ),
+            )
+
+        providers = [
+            ProviderRead(
+                id="p-img",
+                type="official",
+                name="Image",
+                baseUrl="https://images.example.com/v1",
+                model="gpt-image-1",
+                apiKey="sk-img",
+            )
+        ]
+        errors: list[str] = []
+        with patch.object(tools_router.urllib.request, "urlopen", side_effect=fake_urlopen):
+            result = tools_router._regenerate_with_model(
+                self._sample_png(),
+                "image/png",
+                {"description": "蓝色背景"},
+                ImageEnhanceRequest(image="https://example.com/a.png"),
+                providers,
+                ServerSettings(api_token=PASSPHRASE),
+                errors=errors,
+            )
+        self.assertIsNone(result)
+        self.assertEqual(len(calls), 3)
+        self.assertNotIn(b"response_format", calls[1])
+        self.assertTrue(any("余额不足" in item for item in errors))
+
+    def test_load_image_bytes_sends_referer_and_accept_headers(self) -> None:
+        sample = self._sample_png()
+
+        from email.message import Message
+
+        header = Message()
+        header.add_header("Content-Type", "image/png")
+
+        class _Response:
+            headers = header
+
+            def __enter__(self) -> "_Response":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def read(self, size: int = -1) -> bytes:
+                return sample
+
+        with patch.object(tools_router.urllib.request, "urlopen", return_value=_Response()) as opener:
+            data, mime = tools_router._load_image_bytes("https://cdn.example.com/a.png")
+        self.assertEqual(data, self._sample_png())
+        self.assertEqual(mime, "image/png")
+        headers = opener.call_args.args[0].headers
+        self.assertEqual(headers["Referer"], "https://cdn.example.com/")
+        self.assertIn("image/", headers["Accept"])
+
+    def test_enhance_image_keeps_ai_integer_scale_and_chains_to_four_x(self) -> None:
+        import io
+
+        from PIL import Image
+
+        from ai_kb_assistant.core import image_tools
+
+        source = io.BytesIO()
+        Image.new("RGB", (64, 48), (80, 120, 160)).save(source, format="PNG")
+        sr2 = io.BytesIO()
+        Image.new("RGB", (128, 96), (100, 140, 180)).save(sr2, format="PNG")
+        sr4 = io.BytesIO()
+        Image.new("RGB", (256, 192), (100, 140, 180)).save(sr4, format="PNG")
+        with patch.object(
+            image_tools,
+            "super_resolve_local",
+            side_effect=[(sr2.getvalue(), 128, 96)],
+        ):
+            _, width, height = image_tools.enhance_image(source.getvalue(), scale=3, use_local_ai=True)
+        self.assertEqual((width, height), (128, 96))
+        with patch.object(
+            image_tools,
+            "super_resolve_local",
+            side_effect=[
+                (sr2.getvalue(), 128, 96),
+                (sr4.getvalue(), 256, 192),
+            ],
+        ):
+            _, width, height = image_tools.enhance_image(source.getvalue(), scale=4, use_local_ai=True)
+        self.assertEqual((width, height), (256, 192))
+
+    def test_ocr_line_coordinates_are_scaled_back_to_original(self) -> None:
+        import base64
+        import io
+
+        from PIL import Image
+
+        from ai_kb_assistant.core import ocr
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (200, 100), (255, 255, 255)).save(buffer, format="PNG")
+        data_url = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+        fake_engine = lambda _: ([[[[100, 40], [180, 60]], "水印", 0.9]], None)
+        with patch.object(ocr, "_engine", return_value=fake_engine):
+            lines = ocr.extract_lines(data_url)
+        self.assertEqual(len(lines), 1)
+        self.assertAlmostEqual(lines[0]["x0"], 50, delta=1)
+        self.assertAlmostEqual(lines[0]["x1"], 90, delta=1)
+        self.assertAlmostEqual(lines[0]["y0"], 20, delta=1)
+
 
 class BillingFilterTestCase(unittest.TestCase):
     def setUp(self) -> None:

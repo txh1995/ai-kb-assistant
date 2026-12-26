@@ -417,18 +417,51 @@ export default defineBackground(() => {
     }
   }
 
+  let activeImageEnhance: { controller: AbortController; cancelled: boolean } | null = null;
+  function cancelActiveImageEnhance(): void {
+    if (!activeImageEnhance) return;
+    activeImageEnhance.cancelled = true;
+    activeImageEnhance.controller.abort();
+    activeImageEnhance = null;
+  }
+
   browser.runtime.onMessage.addListener((msg: RuntimeRequest) => {
+    if (msg.kind === 'cancelImageEnhance') {
+      cancelActiveImageEnhance();
+      return Promise.resolve({ ok: true } satisfies RuntimeResponse);
+    }
     if (msg.kind === 'imageEnhanceRequest') {
       return (async (): Promise<RuntimeResponse> => {
-        let result: { image: string; filename?: string };
+        cancelActiveImageEnhance();
+        const controller = new AbortController();
+        const active = { controller, cancelled: false };
+        activeImageEnhance = active;
+        let result: { image: string; filename?: string; warning?: string | null };
         try {
-          result = (await request(
-            'POST',
-            '/tools/image-enhance',
-            { image: msg.imageUrl, filename: msg.filename },
-            240000,
-          )) as { image: string; filename?: string };
+          result = (await httpRequest({
+            method: 'POST',
+            path: '/tools/image-enhance',
+            body: { image: msg.imageUrl, filename: msg.filename },
+            signal: controller.signal,
+            timeoutMs: 240000,
+          })).data as { image: string; filename?: string; warning?: string | null };
+          if (active.cancelled) {
+            return { ok: false, error: { code: 'CANCELLED', message: '已取消图片高清修复' } };
+          }
+          const filename = result.filename || `ai-enhance-${Date.now()}.png`;
+          try {
+            await browser.downloads.download({ url: result.image, filename, saveAs: false });
+          } catch {
+            return {
+              ok: false,
+              error: { code: 'DOWNLOAD_FAILED', message: '图片已生成但下载失败，请检查浏览器下载权限' },
+            };
+          }
+          return { ok: true, data: { filename, warning: result.warning ?? undefined } };
         } catch (e) {
+          if (active.cancelled) {
+            return { ok: false, error: { code: 'CANCELLED', message: '已取消图片高清修复' } };
+          }
           const apiError: ApiError =
             e instanceof HttpError
               ? e.apiError
@@ -440,17 +473,9 @@ export default defineBackground(() => {
             ok: false,
             error: { ...apiError, message: localizeApiError(apiError) },
           };
+        } finally {
+          if (activeImageEnhance === active) activeImageEnhance = null;
         }
-        const filename = result.filename || `ai-enhance-${Date.now()}.png`;
-        try {
-          await browser.downloads.download({ url: result.image, filename, saveAs: false });
-        } catch {
-          return {
-            ok: false,
-            error: { code: 'DOWNLOAD_FAILED', message: '图片已生成但下载失败，请检查浏览器下载权限' },
-          };
-        }
-        return { ok: true, data: { filename } };
       })();
     }
 
@@ -634,6 +659,7 @@ export default defineBackground(() => {
     }
 
     if (msg.kind === 'cancelImagePicker') {
+      cancelActiveImageEnhance();
       void browser.tabs
         .query({ active: true, currentWindow: true })
         .then(([tab]) => {

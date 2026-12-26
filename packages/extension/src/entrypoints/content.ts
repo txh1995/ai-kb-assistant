@@ -595,6 +595,7 @@ let pagePopupOnClose: (() => void) | null = null;
 
 let imagePickerOverlay: HTMLDivElement | null = null;
 let imagePickerHighlight: HTMLDivElement | null = null;
+let imagePickerHint: HTMLDivElement | null = null;
 let imagePickerCleanup: (() => void) | null = null;
 
 function ensurePagePopupStyle(): void {
@@ -766,8 +767,10 @@ function showSelectionTranslation(state: {
 function stopImagePicker(): void {
   imagePickerOverlay?.remove();
   imagePickerHighlight?.remove();
+  imagePickerHint?.remove();
   imagePickerOverlay = null;
   imagePickerHighlight = null;
+  imagePickerHint = null;
   imagePickerCleanup?.();
   imagePickerCleanup = null;
 }
@@ -785,6 +788,9 @@ function getTargetImage(target: EventTarget | null): HTMLImageElement | null {
 function startImagePicker(): void {
   stopImagePicker();
   closePagePopup();
+  // 侧边栏有焦点时页面 document 收不到 ESC，先抢回页面焦点
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  window.focus();
   const overlay = document.createElement('div');
   Object.assign(overlay.style, {
     position: 'fixed',
@@ -823,6 +829,7 @@ function startImagePicker(): void {
   document.body.append(overlay, highlight, hint);
   imagePickerOverlay = overlay;
   imagePickerHighlight = highlight;
+  imagePickerHint = hint;
 
   const onMove = (event: MouseEvent) => {
     const image = getTargetImage(event.target);
@@ -853,19 +860,18 @@ function startImagePicker(): void {
     void startImageEnhance(imageUrl, anchor);
   };
   const onKey = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      stopImagePicker();
-      hint.remove();
-    }
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    stopImagePicker();
   };
   document.addEventListener('mousemove', onMove, true);
   document.addEventListener('click', onClick, true);
-  document.addEventListener('keydown', onKey, true);
+  window.addEventListener('keydown', onKey, true);
   imagePickerCleanup = () => {
     document.removeEventListener('mousemove', onMove, true);
     document.removeEventListener('click', onClick, true);
-    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('keydown', onKey, true);
     hint.remove();
   };
 }
@@ -882,10 +888,29 @@ function filenameFromImageUrl(imageUrl: string): string | undefined {
   }
 }
 
+/** 把 blob: / 扩展内地址转成后端可直接读取的 data URL，避免本地服务无法访问页面内存地址。 */
+async function normalizeImageUrl(imageUrl: string): Promise<string> {
+  if (!imageUrl || imageUrl.startsWith('data:') || /^https?:\/\//i.test(imageUrl)) return imageUrl;
+  try {
+    const response = await fetch(imageUrl);
+    if (!response.ok) return imageUrl;
+    const blob = await response.blob();
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error('图片读取失败'));
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return imageUrl;
+  }
+}
+
 /** 把选中的图片地址传给后台模型处理，完成后由后台下载到本地并更新提示框状态。 */
 async function startImageEnhance(imageUrl: string, anchor: PopupAnchor | null): Promise<void> {
   if (!imageUrl) return;
   const filename = filenameFromImageUrl(imageUrl);
+  const sourceUrl = await normalizeImageUrl(imageUrl);
   let cancelled = false;
   showPagePopup({
     title: '图片高清修复',
@@ -894,24 +919,30 @@ async function startImageEnhance(imageUrl: string, anchor: PopupAnchor | null): 
     anchor,
     onClose: () => {
       cancelled = true;
+      void browser.runtime.sendMessage({ kind: 'cancelImageEnhance' }).catch(() => undefined);
     },
   });
   try {
     const response = (await browser.runtime.sendMessage({
       kind: 'imageEnhanceRequest',
-      imageUrl,
+      imageUrl: sourceUrl,
       filename,
-    })) as { ok?: boolean; data?: { filename?: string }; error?: { message?: string } };
+    })) as {
+      ok?: boolean;
+      data?: { filename?: string; warning?: string };
+      error?: { message?: string };
+    };
     if (cancelled) return;
     if (!response?.ok) {
       throw new Error(response?.error?.message || '图片高清修复失败，请稍后重试');
     }
+    const warning = response.data?.warning?.trim();
     showPagePopup({
       title: '图片高清修复',
       status: 'success',
-      text: `已下载到本地：${response.data?.filename ?? '图片'}`,
+      text: `已下载到本地：${response.data?.filename ?? '图片'}${warning ? `\n说明：${warning}` : ''}`,
       anchor,
-      autoCloseMs: 6000,
+      autoCloseMs: warning ? 10000 : 6000,
     });
   } catch (error) {
     if (cancelled) return;
