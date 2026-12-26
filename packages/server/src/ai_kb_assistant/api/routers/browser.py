@@ -87,7 +87,7 @@ def _extract_json(content: str) -> dict[str, Any]:
 def _mark_sensitive(step: BrowserStep, element_text: str) -> None:
     if step.sensitive:
         return
-    combined = " ".join(filter(None, [step.reason, step.text, step.url, element_text]))
+    combined = " ".join(filter(None, [step.reason, step.text, step.value, step.url, element_text]))
     if any(keyword in combined for keyword in _SENSITIVE_KEYWORDS):
         step.sensitive = True
 
@@ -104,10 +104,10 @@ def _build_prompt(payload: BrowserPlanRequest) -> tuple[str, str]:
         "你是浏览器操作规划助手。根据用户任务和当前页面快照，把任务拆解成按顺序执行的浏览器动作。\n"
         "只输出一个 JSON 对象，不要输出 markdown 或解释文字，格式：\n"
         '{"summary":"一句话说明计划","steps":[{"action":"click|input|scroll|navigate|back|wait|extract",'
-        '"target":"快照元素编号或CSS选择器","text":"输入内容/滚动方向/等待毫秒/提取说明",'
-        '"url":"完整地址","reason":"这一步做什么","sensitive":false}]}\n'
+        '"target":"快照元素编号或CSS选择器","text":"输入框定位文字/滚动方向/等待毫秒/提取说明",'
+        '"value":"input 要填入的内容","url":"完整地址","reason":"这一步做什么","sensitive":false}]}\n'
         "规则：\n"
-        "1. 优先使用页面快照中的元素编号作为 target，click 和 input 必须给出 target。\n"
+        "1. 优先使用页面快照中的元素编号作为 target，click 和 input 必须给出 target；input 的输入内容放在 value 字段。\n"
         "2. 只能使用列出的动作；不要编造页面上不存在的元素。\n"
         "3. 涉及支付、付款、提交、删除、发送、确认、登录注册、授权等敏感操作，sensitive 必须为 true。\n"
         "4. 步骤不超过 8 步，尽量精简；无法完成时 steps 返回空数组，并在 summary 里说明原因。\n"

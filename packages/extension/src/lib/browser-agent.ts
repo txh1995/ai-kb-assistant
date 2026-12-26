@@ -14,6 +14,7 @@ export interface BrowserStep {
   action: BrowserAction;
   target?: string | null;
   text?: string | null;
+  value?: string | null;
   url?: string | null;
   reason?: string;
   sensitive?: boolean;
@@ -45,6 +46,7 @@ interface BrowserStepResult {
   text?: string;
   error?: string;
   url?: string;
+  navigated?: boolean;
 }
 
 function isSupportedUrl(url?: string): boolean {
@@ -75,6 +77,38 @@ async function sendToTab<T>(tabId: number, message: unknown): Promise<T> {
     }
     return (await browser.tabs.sendMessage(tabId, message)) as T;
   }
+}
+
+export async function getActiveTabId(): Promise<number> {
+  const tab = await getActiveTab();
+  return tab.id;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 等待跳转/刷新后的页面加载完成，再继续执行后续步骤。 */
+export async function waitForTabReady(
+  tabId: number,
+  previousUrl = '',
+  timeoutMs = 10000,
+): Promise<{ url: string }> {
+  await sleep(650);
+  const startedAt = Date.now();
+  let tab: { status?: string; url?: string } | null = null;
+  while (Date.now() - startedAt < timeoutMs) {
+    tab = await browser.tabs.get(tabId).catch(() => null);
+    if (!tab) break;
+    const urlChanged = Boolean(previousUrl) && Boolean(tab.url) && tab.url !== previousUrl;
+    const settled = tab.status === 'complete' && (urlChanged || Date.now() - startedAt > 1600);
+    if (settled) {
+      await sleep(450);
+      return { url: tab.url ?? '' };
+    }
+    await sleep(250);
+  }
+  return { url: tab?.url ?? '' };
 }
 
 export async function snapshotActiveTab(): Promise<{
@@ -125,12 +159,31 @@ export async function executeBrowserStep(
   tabId: number,
   step: BrowserStep,
 ): Promise<BrowserStepResult> {
-  const response = await sendToTab<BrowserStepResult>(tabId, {
-    type: 'browser-execute',
-    step,
-  }).catch((error: unknown) => ({ ok: false, error: (error as Error).message }));
-  if (!response) {
-    return { ok: false, error: '页面脚本未返回执行结果，请刷新页面后重试' };
+  try {
+    return await sendToTab<BrowserStepResult>(tabId, {
+      type: 'browser-execute',
+      step,
+    });
+  } catch (error: unknown) {
+    const message = (error as Error).message ?? '';
+    // 点击/提交导致页面跳转或刷新时，消息通道会随旧页面销毁而断开，此时按已触发跳转处理
+    if (
+      /message channel closed|listener indicated an asynchronous response|Receiving end does not exist|could not establish connection/i.test(
+        message,
+      )
+    ) {
+      await sleep(900);
+      const tab = await browser.tabs.get(tabId).catch(() => null);
+      if (tab?.id != null) {
+        return {
+          ok: true,
+          message: '页面已跳转或刷新，操作已触发',
+          url: tab.url,
+          navigated: true,
+        };
+      }
+      return { ok: false, error: '页面已关闭，无法继续执行' };
+    }
+    return { ok: false, error: message || '页面脚本未返回执行结果，请刷新页面后重试' };
   }
-  return response;
 }

@@ -26,15 +26,18 @@ export type RuntimeRequest =
       webSearch?: boolean;
       model?: string;
       provider?: 'local' | 'official';
+      attachments?: { name: string; kind: 'text' | 'image' | 'file'; content: string }[];
     }
   | { kind: 'stop'; sessionId: string }
   | { kind: 'captureVisible' }
   | { kind: 'captureStart'; mode: CaptureMode }
   | { kind: 'cancelCapture' }
+  | { kind: 'cancelImagePicker' }
   | { kind: 'captureCancel'; mode: CaptureMode }
   | { kind: 'captureResult'; mode: CaptureMode; image: string }
   | { kind: 'imageEnhanceRequest'; imageUrl: string }
   | { kind: 'translatePageInline' }
+  | { kind: 'clearPageTranslations' }
   | {
       kind: 'shortcut';
       action:

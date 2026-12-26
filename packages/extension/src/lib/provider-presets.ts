@@ -102,6 +102,12 @@ export const CLOUD_PROVIDER_PRESETS: ProviderPreset[] = [
     model: 'hunyuan-turbo',
   },
   {
+    name: '豆包 (火山方舟)',
+    type: 'official',
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    model: 'doubao-1-5-pro-32k-250115',
+  },
+  {
     name: 'xAI Grok',
     type: 'official',
     baseUrl: 'https://api.x.ai/v1',

@@ -39,6 +39,11 @@ class Settings(BaseSettings):
         validation_alias="OFFICIAL_MODEL",
         description="官方模型接入兜底模型名",
     )
+    official_image_model: str | None = Field(
+        default=None,
+        validation_alias="OFFICIAL_IMAGE_MODEL",
+        description="图像重绘模型名（支持 /images/edits 的 OpenAI 兼容模型），未配置时走本地工具链",
+    )
     api_token: str = "change-me"
     database_url: str = DEFAULT_DATABASE_URL
 

@@ -1,12 +1,13 @@
 """Pydantic 请求/响应模型。"""
 
-from .billing import BillingSummary
+from .billing import BillingOptions, BillingProviderOption, BillingSummary
 from .chat import (
     BrowserElement,
     BrowserPageSnapshot,
     BrowserPlanRead,
     BrowserPlanRequest,
     BrowserStep,
+    ChatAttachment,
     ChatRequest,
     ModelRead,
     StopRequest,
@@ -47,7 +48,10 @@ __all__ = [
     "BrowserPlanRequest",
     "BrowserStep",
     "ApiTokenWrite",
+    "BillingOptions",
+    "BillingProviderOption",
     "BillingSummary",
+    "ChatAttachment",
     "ChatRequest",
     "ErrorResponse",
     "ImageEnhanceRequest",

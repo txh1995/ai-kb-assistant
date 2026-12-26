@@ -10,6 +10,13 @@ describe('provider presets and icons', () => {
     expect(findProviderPreset('Unknown')).toBeUndefined();
   });
 
+  it('includes the Doubao provider preset', () => {
+    const doubao = findProviderPreset('豆包 (火山方舟)');
+    expect(doubao?.type).toBe('official');
+    expect(doubao?.baseUrl).toBe('https://ark.cn-beijing.volces.com/api/v3');
+    expect(doubao?.model).toContain('doubao');
+  });
+
   it('resolves model icons with sensible fallbacks', () => {
     expect(resolveModelIcon('deepseek-chat')?.key).toBe('deepseek');
     expect(resolveModelIcon('', 'local')?.key).toBe('ollama');

@@ -1,6 +1,17 @@
 """账单接口的 Pydantic 模型。"""
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+
+class BillingProviderOption(BaseModel):
+    id: str
+    name: str
+    type: str
+
+
+class BillingOptions(BaseModel):
+    providers: list[BillingProviderOption] = Field(default_factory=list)
+    models: list[str] = Field(default_factory=list)
 
 
 class BillingSummary(BaseModel):
@@ -10,3 +21,6 @@ class BillingSummary(BaseModel):
     todayAmount: float = 0.0
     monthAmount: float = 0.0
     available: bool = False
+    providerId: str | None = None
+    providerName: str | None = None
+    model: str | None = None

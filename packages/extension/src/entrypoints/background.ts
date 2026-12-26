@@ -18,9 +18,9 @@ import {
 
 export default defineBackground(() => {
   const ADD_SELECTION_MENU_ID = 'ai-assistant-add-selection';
-  const ADD_SELECTION_MENU_TITLE = '添加到 AI Assistant 输入框';
+  const ADD_SELECTION_MENU_TITLE = '划词放入输入框';
   const TRANSLATE_SELECTION_MENU_ID = 'ai-assistant-translate-selection';
-  const TRANSLATE_SELECTION_MENU_TITLE = '翻译选中文本';
+  const TRANSLATE_SELECTION_MENU_TITLE = '划词翻译';
   const IMAGE_ENHANCE_MENU_ID = 'ai-assistant-image-enhance';
   const IMAGE_ENHANCE_MENU_TITLE = '图片高清修复并下载';
 
@@ -160,6 +160,12 @@ export default defineBackground(() => {
   });
 
   void refreshSelectionMenu();
+  browser.runtime.onInstalled.addListener(() => {
+    void refreshSelectionMenu();
+  });
+  browser.runtime.onStartup.addListener(() => {
+    void refreshSelectionMenu();
+  });
   browser.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes.settings) return;
     const oldFlags = readSelectionMenuFlags(changes.settings.oldValue as SelectionSettings | undefined);
@@ -184,6 +190,9 @@ export default defineBackground(() => {
     req: Extract<RuntimeRequest, { kind: 'chat' }>,
     port: Browser.runtime.Port,
   ): Promise<void> {
+    const controller = new AbortController();
+    const abortOnDisconnect = () => controller.abort();
+    port.onDisconnect.addListener(abortOnDisconnect);
     const prepared = await prepareRequest({
       method: 'POST',
       path: '/chat/completions',
@@ -195,10 +204,10 @@ export default defineBackground(() => {
         web_search: req.webSearch,
         model: req.model,
         provider: req.provider,
+        attachments: req.attachments,
       },
     });
     let resp: Response;
-    const controller = new AbortController();
     const connectTimer = setTimeout(() => controller.abort(), 15000);
     try {
       resp = await fetch(prepared.url, {
@@ -208,15 +217,23 @@ export default defineBackground(() => {
         signal: controller.signal,
       });
     } catch {
-      port.postMessage({
-        type: 'error',
-        code: 'MODEL_UNAVAILABLE',
-        message: localizeApiError({
-          code: controller.signal.aborted ? 'TIMEOUT' : 'BACKEND_UNAVAILABLE',
-          message: '',
-        }),
-      } satisfies StreamEvent);
-      port.disconnect();
+      try {
+        port.postMessage({
+          type: 'error',
+          code: 'MODEL_UNAVAILABLE',
+          message: localizeApiError({
+            code: controller.signal.aborted ? 'TIMEOUT' : 'BACKEND_UNAVAILABLE',
+            message: '',
+          }),
+        } satisfies StreamEvent);
+      } catch {
+        // 页面已关闭或端口已断开
+      }
+      try {
+        port.disconnect();
+      } catch {
+        // 端口已断开
+      }
       return;
     } finally {
       clearTimeout(connectTimer);
@@ -232,12 +249,20 @@ export default defineBackground(() => {
         }
       }
       const apiError = parseApiError(resp.status, body);
-      port.postMessage({
-        type: 'error',
-        code: 'MODEL_UNAVAILABLE',
-        message: localizeApiError(apiError),
-      } satisfies StreamEvent);
-      port.disconnect();
+      try {
+        port.postMessage({
+          type: 'error',
+          code: 'MODEL_UNAVAILABLE',
+          message: localizeApiError(apiError),
+        } satisfies StreamEvent);
+      } catch {
+        // 页面已关闭或端口已断开
+      }
+      try {
+        port.disconnect();
+      } catch {
+        // 端口已断开
+      }
       return;
     }
 
@@ -263,9 +288,21 @@ export default defineBackground(() => {
           }
         }
       }
+    } catch {
+      // 页面主动停止或端口断开时中止读取
     } finally {
-      reader.releaseLock();
-      port.disconnect();
+      port.onDisconnect.removeListener(abortOnDisconnect);
+      try {
+        reader.releaseLock();
+      } catch {
+        // 忽略已释放的读取锁
+      }
+      try {
+        port.disconnect();
+      } catch {
+        // 端口已断开
+      }
+      controller.abort();
     }
   }
 
@@ -283,7 +320,7 @@ export default defineBackground(() => {
 
     // capture.ts 已作为内容脚本随页面自动注入，无需再动态 executeScript。
     await saveCaptureResult({ mode, text: '', capturing: true });
-    void browser.tabs.sendMessage(tab.id, { type: 'cancel-capture' }).catch(() => undefined);
+    await browser.tabs.sendMessage(tab.id, { type: 'cancel-capture' }).catch(() => undefined);
     void sendToTabWithInject(tab.id, { type: 'start-capture', mode });
 
     return { ok: true, data: { started: true } };
@@ -325,6 +362,7 @@ export default defineBackground(() => {
   }
 
   const lastShortcutAt: Partial<Record<string, number>> = {};
+  let pageTranslateAbort = false;
 
   /** 统一执行快捷键动作，并对同一动作做短暂去重（避免 manifest 与内容脚本同时触发）。 */
   async function runShortcutAction(action: string): Promise<void> {
@@ -393,6 +431,7 @@ export default defineBackground(() => {
 
     if (msg.kind === 'translatePageInline') {
       return (async (): Promise<RuntimeResponse> => {
+        pageTranslateAbort = false;
         const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
         if (tab?.id == null || !/^https?:\/\//i.test(tab.url ?? '')) {
           return {
@@ -416,14 +455,38 @@ export default defineBackground(() => {
               },
             };
           }
-          const result = (await request('POST', '/tools/translate-blocks', {
-            blocks: collected.blocks,
-          }, 120000)) as { blocks: string[] };
-          await browser.tabs.sendMessage(tab.id, {
-            type: 'page-translate-apply',
-            translations: result.blocks,
-          });
-          return { ok: true, data: { count: result.blocks.length } };
+          // 按段落数量与总字符数分批翻译，避免一次性请求导致模型漏段或超时
+          const chunks: { offset: number; blocks: string[] }[] = [];
+          let offset = 0;
+          while (offset < collected.blocks.length) {
+            let end = offset;
+            let chars = 0;
+            while (end < collected.blocks.length && end - offset < 30) {
+              const nextLength = collected.blocks[end].length;
+              if (end > offset && chars + nextLength > 1800) break;
+              chars += nextLength;
+              end += 1;
+            }
+            chunks.push({ offset, blocks: collected.blocks.slice(offset, end) });
+            offset = end;
+          }
+          let translated = 0;
+          for (const chunk of chunks) {
+            if (pageTranslateAbort) break;
+            const result = (await request(
+              'POST',
+              '/tools/translate-blocks',
+              { blocks: chunk.blocks },
+              120000,
+            )) as { blocks: string[] };
+            await browser.tabs.sendMessage(tab.id, {
+              type: 'page-translate-apply',
+              translations: result.blocks,
+              offset: chunk.offset,
+            });
+            translated += result.blocks.length;
+          }
+          return { ok: true, data: { count: translated } };
         } catch (e) {
           const apiError: ApiError =
             e instanceof HttpError
@@ -438,6 +501,21 @@ export default defineBackground(() => {
           };
         }
       })();
+    }
+
+    if (msg.kind === 'clearPageTranslations') {
+      pageTranslateAbort = true;
+      void browser.tabs
+        .query({ active: true, currentWindow: true })
+        .then(([tab]) => {
+          if (tab?.id != null) {
+            void browser.tabs
+              .sendMessage(tab.id, { type: 'page-translate-clear' })
+              .catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
+      return Promise.resolve({ ok: true } satisfies RuntimeResponse);
     }
 
     if (msg.kind === 'api') {
@@ -500,6 +578,20 @@ export default defineBackground(() => {
           if (tab?.id != null) {
             void browser.tabs
               .sendMessage(tab.id, { type: 'cancel-capture' })
+              .catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
+      return Promise.resolve({ ok: true } satisfies RuntimeResponse);
+    }
+
+    if (msg.kind === 'cancelImagePicker') {
+      void browser.tabs
+        .query({ active: true, currentWindow: true })
+        .then(([tab]) => {
+          if (tab?.id != null) {
+            void browser.tabs
+              .sendMessage(tab.id, { type: 'stop-image-picker' })
               .catch(() => undefined);
           }
         })

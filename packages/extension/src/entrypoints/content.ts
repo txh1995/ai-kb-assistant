@@ -11,6 +11,7 @@ interface BrowserStep {
   action: 'click' | 'input' | 'scroll' | 'navigate' | 'back' | 'wait' | 'extract';
   target?: string | null;
   text?: string | null;
+  value?: string | null;
   url?: string | null;
   reason?: string;
   sensitive?: boolean;
@@ -37,6 +38,7 @@ interface BrowserStepResult {
   text?: string;
   error?: string;
   url?: string;
+  navigated?: boolean;
 }
 
 const AGENT_ATTR = 'data-ai-assistant-idx';
@@ -92,71 +94,136 @@ function collectPageText(): string {
 }
 
 const PAGE_TRANSLATION_ATTR = 'data-ai-page-translation';
+const PAGE_TRANSLATION_CLOSE_ATTR = 'data-ai-page-translation-close';
 const TRANSLATE_BLOCK_SELECTOR = 'h1,h2,h3,h4,h5,h6,p,li,blockquote,figcaption,td,th,dt,dd';
+const TRANSLATE_SKIP_CONTAINER_SELECTOR = [
+  'pre',
+  'code',
+  'script',
+  'style',
+  'noscript',
+  'textarea',
+  'input',
+  'select',
+  'option',
+  'svg',
+  'canvas',
+  'button',
+  '[contenteditable="true"]',
+  '[aria-hidden="true"]',
+].join(',');
+const MAX_TRANSLATE_BLOCKS = 400;
 let pageTranslateBlocks: HTMLElement[] = [];
+let pageTranslateKeyListener: ((event: KeyboardEvent) => void) | null = null;
+const CJK_PATTERN = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/g;
+const TRANSLATABLE_LETTER_PATTERN = /[A-Za-z\u00c0-\u024f\u0400-\u04ff]/;
+const URL_ONLY_PATTERN = /^(?:https?:\/\/|www\.)\S+$/i;
+const EMAIL_ONLY_PATTERN = /^[\w.+-]+@[\w-]+\.[\w.-]+$/;
+const NUMBER_ONLY_PATTERN = /^[\d\s.,:%+\-()/\\]+$/;
+
+/** 判断段落是否需要翻译：跳过纯数字/链接/邮箱、已是中文为主或非正文区域。 */
+function shouldTranslateText(el: HTMLElement, text: string): boolean {
+  if (text.length < 2 || text.length > 1500) return false;
+  if (el.closest(TRANSLATE_SKIP_CONTAINER_SELECTOR)) return false;
+  if (URL_ONLY_PATTERN.test(text) || EMAIL_ONLY_PATTERN.test(text)) return false;
+  if (NUMBER_ONLY_PATTERN.test(text)) return false;
+  if (!TRANSLATABLE_LETTER_PATTERN.test(text)) return false;
+  const cjkCount = (text.match(CJK_PATTERN) ?? []).length;
+  const visibleLength = text.replace(/\s/g, '').length || 1;
+  if (cjkCount / visibleLength > 0.3) return false;
+  return true;
+}
 
 function clearPageTranslations(): void {
   document.querySelectorAll(`[${PAGE_TRANSLATION_ATTR}]`).forEach((node) => node.remove());
   pageTranslateBlocks = [];
+  if (pageTranslateKeyListener) {
+    window.removeEventListener('keydown', pageTranslateKeyListener, true);
+    pageTranslateKeyListener = null;
+  }
 }
 
-/** 提取页面上可见的正文段落，供逐段翻译后插回对应文字下方。 */
+/** 提取页面上需要翻译的可见正文段落，供逐段翻译后插回对应文字下方。 */
 function collectTranslateBlocks(): string[] {
   clearPageTranslations();
   const candidates = Array.from(document.querySelectorAll(TRANSLATE_BLOCK_SELECTOR)) as HTMLElement[];
   const blocks: { el: HTMLElement; text: string }[] = [];
   const seen = new Set<string>();
-  let total = 0;
   for (const el of candidates) {
-    if (blocks.length >= 60 || total >= 6000) break;
+    if (blocks.length >= MAX_TRANSLATE_BLOCKS) break;
     if (!isVisible(el) || el.querySelector(TRANSLATE_BLOCK_SELECTOR)) continue;
     const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-    if (text.length < 2 || text.length > 800 || seen.has(text)) continue;
+    if (!shouldTranslateText(el, text) || seen.has(text)) continue;
     seen.add(text);
     blocks.push({ el, text });
-    total += text.length;
   }
   pageTranslateBlocks = blocks.map((item) => item.el);
   return blocks.map((item) => item.text);
 }
 
-function applyPageTranslations(translations: string[]): void {
-  const count = Math.min(translations.length, pageTranslateBlocks.length);
+function ensurePageTranslateEsc(): void {
+  if (pageTranslateKeyListener) return;
+  pageTranslateKeyListener = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    clearPageTranslations();
+  };
+  window.addEventListener('keydown', pageTranslateKeyListener, true);
+}
+
+/** 在原段落下方插入纯文本译文，不带额外边框/背景/字号，保持与原文对齐。 */
+function applyPageTranslations(translations: string[], offset = 0): void {
+  const startIndex = Math.max(0, offset);
+  const count = Math.max(
+    0,
+    Math.min(translations.length, pageTranslateBlocks.length - startIndex),
+  );
   for (let index = 0; index < count; index++) {
     const text = translations[index]?.trim();
     if (!text) continue;
-    const node = document.createElement('div');
+    const source = pageTranslateBlocks[startIndex + index];
+    const tag = source.tagName.toLowerCase();
+    const inlineTag = tag === 'td' || tag === 'th';
+    const node = document.createElement(inlineTag ? 'div' : tag);
     node.setAttribute(PAGE_TRANSLATION_ATTR, 'true');
     Object.assign(node.style, {
-      margin: '4px 0 10px',
-      padding: '6px 10px',
-      borderLeft: '3px solid #2ba55d',
-      background: 'rgba(43, 165, 93, 0.06)',
-      color: '#000000',
-      fontSize: '0.92em',
-      lineHeight: '1.6',
+      margin: '0',
+      padding: '0',
+      border: '0',
+      background: 'transparent',
+      color: 'inherit',
+      font: 'inherit',
+      textAlign: 'inherit',
+      lineHeight: 'inherit',
+      letterSpacing: 'inherit',
+      listStyle: 'none',
       whiteSpace: 'pre-wrap',
       wordBreak: 'break-word',
     });
     node.textContent = text;
-    pageTranslateBlocks[index].insertAdjacentElement('afterend', node);
+    if (inlineTag) source.appendChild(node);
+    else source.insertAdjacentElement('afterend', node);
   }
   if (!count) return;
+  ensurePageTranslateEsc();
+  document.querySelectorAll(`[${PAGE_TRANSLATION_CLOSE_ATTR}]`).forEach((node) => node.remove());
   const closeButton = document.createElement('button');
   closeButton.setAttribute(PAGE_TRANSLATION_ATTR, 'true');
+  closeButton.setAttribute(PAGE_TRANSLATION_CLOSE_ATTR, 'true');
   closeButton.type = 'button';
-  closeButton.textContent = '关闭整页译文';
+  closeButton.textContent = '关闭整页译文（Esc）';
   Object.assign(closeButton.style, {
     position: 'fixed',
     right: '16px',
     bottom: '16px',
     zIndex: '2147483646',
-    padding: '6px 12px',
+    padding: '5px 10px',
     borderRadius: '6px',
     border: '1px solid #e6ebef',
     background: '#ffffff',
     color: '#000000',
-    font: '12px/1.4 sans-serif',
+    font: '12px/1.3 sans-serif',
     boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
     cursor: 'pointer',
   });
@@ -202,11 +269,17 @@ function findTarget(target?: string | null, text?: string | null): Element | nul
   const needle = cleanText(text);
   if (!needle) return null;
   const candidates = Array.from(document.querySelectorAll(INTERACTIVE_SELECTOR)).filter(isVisible);
-  return (
-    candidates.find((el) => elementLabel(el) === needle) ??
-    candidates.find((el) => elementLabel(el).includes(needle)) ??
-    null
-  );
+  const stripped = needle
+    .replace(/(输入框|文本框|搜索框|搜索栏|框|栏|按钮|链接|菜单|选项)$/u, '')
+    .trim();
+  const variants = stripped && stripped !== needle ? [needle, stripped] : [needle];
+  for (const variant of variants) {
+    const found =
+      candidates.find((el) => elementLabel(el) === variant) ??
+      candidates.find((el) => elementLabel(el).includes(variant));
+    if (found) return found;
+  }
+  return null;
 }
 
 function highlight(el: Element): void {
@@ -219,6 +292,21 @@ function highlight(el: Element): void {
     el.style.outline = previousOutline;
     el.style.outlineOffset = previousOffset;
   }, 900);
+}
+
+function isNavigationElement(el: Element): boolean {
+  const anchor = el instanceof HTMLAnchorElement ? el : el.closest('a[href]');
+  if (anchor instanceof HTMLAnchorElement) {
+    const href = anchor.getAttribute('href') ?? '';
+    if (href && !href.startsWith('#') && !/^javascript:/i.test(href)) return true;
+    if (anchor.target && anchor.target !== '_self') return true;
+  }
+  const button = el instanceof HTMLButtonElement ? el : el.closest('button');
+  if (button && button.type === 'submit' && button.closest('form')) return true;
+  if (el instanceof HTMLInputElement && (el.type === 'submit' || el.type === 'image') && el.form) {
+    return true;
+  }
+  return false;
 }
 
 async function executeStep(step: BrowserStep): Promise<BrowserStepResult> {
@@ -240,24 +328,59 @@ async function executeStep(step: BrowserStep): Promise<BrowserStepResult> {
         }
         highlight(target);
         target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
-        await delay(300);
+        const label = elementLabel(target);
+        const navigating = isNavigationElement(target);
+        if (navigating) {
+          // 当前页面即将跳转，需要先返回结果，再触发点击，避免消息通道随页面卸载断开
+          window.setTimeout(() => {
+            if (target instanceof HTMLElement) target.click();
+            else target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+          }, 100);
+          return {
+            ok: true,
+            message: `已点击：${label}（页面即将跳转）`,
+            url: location.href,
+            navigated: true,
+          };
+        }
+        await delay(250);
         if (target instanceof HTMLElement) {
           target.click();
         } else {
           target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
         }
-        await delay(600);
-        return { ok: true, message: `已点击：${elementLabel(target)}`, url: location.href };
+        await delay(400);
+        return { ok: true, message: `已点击：${label}`, url: location.href };
       }
       case 'input': {
-        const target = findTarget(step.target, step.text);
+        let target = findTarget(step.target, step.text);
+        if (!target && !step.target) {
+          const active = document.activeElement;
+          const editable =
+            active instanceof HTMLInputElement ||
+            active instanceof HTMLTextAreaElement ||
+            (active instanceof HTMLElement && active.isContentEditable);
+          if (editable) {
+            target = active;
+          } else {
+            target =
+              Array.from(
+                document.querySelectorAll(
+                  'input:not([type="hidden"]),textarea,[contenteditable="true"]',
+                ),
+              ).find(isVisible) ?? null;
+          }
+        }
         if (!target) {
-          return { ok: false, error: `未找到输入框（${step.target ?? '未知目标'}）` };
+          return {
+            ok: false,
+            error: `未找到输入框（${step.target ?? step.text ?? '当前页面'}）`,
+          };
         }
         highlight(target);
         target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
         await delay(200);
-        const value = step.text ?? '';
+        const value = step.value ?? step.text ?? '';
         if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
           target.focus();
           const descriptor = Object.getOwnPropertyDescriptor(
@@ -301,12 +424,17 @@ async function executeStep(step: BrowserStep): Promise<BrowserStepResult> {
         if (!/^https?:$/i.test(resolved.protocol)) {
           return { ok: false, error: '仅支持打开 http/https 地址' };
         }
-        window.setTimeout(() => location.assign(resolved.href), 80);
-        return { ok: true, message: `正在打开：${resolved.href}`, url: resolved.href };
+        window.setTimeout(() => location.assign(resolved.href), 100);
+        return {
+          ok: true,
+          message: `正在打开：${resolved.href}`,
+          url: resolved.href,
+          navigated: true,
+        };
       }
       case 'back': {
         history.back();
-        return { ok: true, message: '已返回上一页' };
+        return { ok: true, message: '已返回上一页', navigated: true };
       }
       case 'wait': {
         const parsed = Number.parseInt(step.text ?? '', 10);
@@ -339,6 +467,7 @@ interface PagePopupOptions {
   anchor?: PopupAnchor | null;
   autoCloseMs?: number;
   textColor?: string;
+  onClose?: () => void;
 }
 
 let selectionAnchor: PopupAnchor | null = null;
@@ -346,6 +475,7 @@ let contextImageAnchor: PopupAnchor | null = null;
 let pagePopup: HTMLDivElement | null = null;
 let pagePopupCleanup: (() => void) | null = null;
 let pagePopupTimer: number | null = null;
+let pagePopupOnClose: (() => void) | null = null;
 
 let imagePickerOverlay: HTMLDivElement | null = null;
 let imagePickerHighlight: HTMLDivElement | null = null;
@@ -369,6 +499,9 @@ function closePagePopup(): void {
     window.clearTimeout(pagePopupTimer);
     pagePopupTimer = null;
   }
+  const onClose = pagePopupOnClose;
+  pagePopupOnClose = null;
+  onClose?.();
 }
 
 function positionPagePopup(popup: HTMLDivElement, anchor: PopupAnchor | null): void {
@@ -389,6 +522,7 @@ function positionPagePopup(popup: HTMLDivElement, anchor: PopupAnchor | null): v
 
 /** 在指定锚点附近展示页面提示框（支持加载中 / 成功 / 失败三种状态）。 */
 function showPagePopup(options: PagePopupOptions): void {
+  pagePopupOnClose = null;
   closePagePopup();
   ensurePagePopupStyle();
 
@@ -474,6 +608,7 @@ function showPagePopup(options: PagePopupOptions): void {
   popup.append(header, body);
   document.body.appendChild(popup);
   pagePopup = popup;
+  pagePopupOnClose = options.onClose ?? null;
   positionPagePopup(popup, options.anchor ?? null);
 
   const onMouseDown = (event: MouseEvent) => {
@@ -622,17 +757,22 @@ function startImagePicker(): void {
 /** 把选中的图片地址传给后台模型处理，完成后由后台下载到本地并更新提示框状态。 */
 async function startImageEnhance(imageUrl: string, anchor: PopupAnchor | null): Promise<void> {
   if (!imageUrl) return;
+  let cancelled = false;
   showPagePopup({
     title: '图片高清修复',
     status: 'loading',
-    text: '正在提升分辨率并优化清晰度…',
+    text: '正在提升分辨率、锐化并尝试去除水印…',
     anchor,
+    onClose: () => {
+      cancelled = true;
+    },
   });
   try {
     const response = (await browser.runtime.sendMessage({
       kind: 'imageEnhanceRequest',
       imageUrl,
     })) as { ok?: boolean; data?: { filename?: string }; error?: { message?: string } };
+    if (cancelled) return;
     if (!response?.ok) {
       throw new Error(response?.error?.message || '图片高清修复失败，请稍后重试');
     }
@@ -644,6 +784,7 @@ async function startImageEnhance(imageUrl: string, anchor: PopupAnchor | null): 
       autoCloseMs: 6000,
     });
   } catch (error) {
+    if (cancelled) return;
     showPagePopup({
       title: '图片高清修复',
       status: 'error',
@@ -764,8 +905,17 @@ export default defineContentScript({
         }
       }
       if (type === 'page-translate-apply') {
-        const translations = (message as { translations?: string[] }).translations ?? [];
-        applyPageTranslations(translations);
+        const payload = message as { translations?: string[]; offset?: number };
+        applyPageTranslations(payload.translations ?? [], payload.offset ?? 0);
+        return Promise.resolve({ ok: true });
+      }
+      if (type === 'page-translate-clear') {
+        clearPageTranslations();
+        return Promise.resolve({ ok: true });
+      }
+      if (type === 'stop-image-picker') {
+        stopImagePicker();
+        closePagePopup();
         return Promise.resolve({ ok: true });
       }
       if (type === 'browser-execute') {

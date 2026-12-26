@@ -15,6 +15,7 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, Session, create_engine, select
 
 from ai_kb_assistant.api.app import RELEASES_API, app, health, latest_release
+from ai_kb_assistant.api.routers import billing as billing_router
 from ai_kb_assistant.api.routers import browser as browser_router
 from ai_kb_assistant.api.routers import chat as chat_router
 from ai_kb_assistant.api.routers.chat import list_models, provider_models
@@ -927,6 +928,26 @@ class OcrAndTranslateTestCase(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.status_code, 400)
 
+    def test_prompt_recognizes_image_content_before_generating(self) -> None:
+        with (
+            patch.object(
+                tools_router, "_recognize_image", return_value="一只橘猫在窗台晒太阳"
+            ) as recognize,
+            patch.object(tools_router, "extract_text", return_value=""),
+            patch.object(
+                tools_router, "_generate_prompt", return_value="窗台橘猫提示词"
+            ) as generate,
+        ):
+            response = tools_router.prompt(
+                PromptRequest(image=self.IMAGE),
+                db=None,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        recognize.assert_called_once()
+        generate.assert_called_once_with("一只橘猫在窗台晒太阳", [], ServerSettings(api_token=PASSPHRASE))
+        self.assertEqual(response.source_text, "一只橘猫在窗台晒太阳")
+        self.assertEqual(response.text, "窗台橘猫提示词")
+
     def test_translate_route_without_model_reports_clear_error(self) -> None:
         with patch.object(
             tools_router, "_chat_completion", side_effect=urllib.error.URLError("refused")
@@ -1180,6 +1201,8 @@ class ImageEnhanceTestCase(unittest.TestCase):
     def test_image_enhance_uses_local_tools_and_returns_png(self) -> None:
         with (
             patch.object(tools_router, "_load_image_bytes", return_value=(self._sample_png(), "image/png")),
+            patch.object(tools_router, "_detect_watermark_by_ocr", return_value=[]),
+            patch.object(tools_router, "_regenerate_with_model", return_value=None),
             patch.object(
                 tools_router, "_plan_enhancement", return_value={"scale": 2, "sharpen": True}
             ) as planner,
@@ -1199,6 +1222,11 @@ class ImageEnhanceTestCase(unittest.TestCase):
     def test_image_enhance_falls_back_to_default_plan_without_model(self) -> None:
         with (
             patch.object(tools_router, "_load_image_bytes", return_value=(self._sample_png(), "image/png")),
+            patch.object(tools_router, "_detect_watermark_by_ocr", return_value=[]),
+            patch.object(tools_router, "_regenerate_with_model", return_value=None),
+            patch.object(
+                tools_router, "_vision_completion", side_effect=RuntimeError("no vision")
+            ),
             patch.object(
                 tools_router, "_chat_with_fallback", side_effect=RuntimeError("no model")
             ),
@@ -1208,8 +1236,204 @@ class ImageEnhanceTestCase(unittest.TestCase):
                 db=self.session,
                 config=ServerSettings(api_token=PASSPHRASE),
             )
-        self.assertEqual((result.width, result.height, result.scale), (20, 16, 2))
+        self.assertEqual((result.width, result.height, result.scale), (30, 24, 3))
         self.assertTrue(result.image.startswith("data:image/png;base64,"))
+
+    def test_image_enhance_removes_watermark_region_from_plan(self) -> None:
+        with (
+            patch.object(tools_router, "_load_image_bytes", return_value=(self._sample_png(), "image/png")),
+            patch.object(tools_router, "_detect_watermark_by_ocr", return_value=[]),
+            patch.object(tools_router, "_regenerate_with_model", return_value=None),
+            patch.object(
+                tools_router,
+                "_plan_enhancement",
+                return_value={
+                    "scale": 2,
+                    "sharpen": True,
+                    "denoise": True,
+                    "watermark": (0.5, 0.5, 0.9, 0.9),
+                },
+            ),
+        ):
+            result = tools_router.image_enhance(
+                ImageEnhanceRequest(image="https://example.com/a.png"),
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertEqual((result.width, result.height, result.scale), (20, 16, 2))
+
+    def test_image_enhance_prefers_regenerated_high_res_png(self) -> None:
+        import io
+
+        from PIL import Image
+
+        generated = io.BytesIO()
+        Image.new("RGB", (64, 48), (30, 60, 90)).save(generated, format="PNG")
+        with (
+            patch.object(tools_router, "_load_image_bytes", return_value=(self._sample_png(), "image/png")),
+            patch.object(
+                tools_router,
+                "_plan_enhancement",
+                return_value={"scale": 3, "sharpen": True, "description": "蓝色背景"},
+            ),
+            patch.object(
+                tools_router, "_regenerate_with_model", return_value=generated.getvalue()
+            ) as regenerate,
+        ):
+            result = tools_router.image_enhance(
+                ImageEnhanceRequest(image="https://example.com/a.png"),
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        regenerate.assert_called_once()
+        self.assertTrue(result.image.startswith("data:image/png;base64,"))
+        self.assertEqual((result.width, result.height, result.scale), (64, 48, 3))
+
+    def test_chat_attachment_text_is_appended_to_user_content(self) -> None:
+        payload = ChatRequest(
+            content="总结一下",
+            attachments=[
+                __import__("ai_kb_assistant.schemas", fromlist=["ChatAttachment"]).ChatAttachment(
+                    name="note.txt", kind="text", content="这是文件里的正文"
+                )
+            ],
+        )
+        formatted = chat_router._format_attachments(payload)
+        self.assertIn("【附件：note.txt】", formatted)
+        self.assertIn("这是文件里的正文", formatted)
+
+    def test_chat_attachment_docx_is_parsed_into_text(self) -> None:
+        import base64
+        import io
+        import zipfile
+
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr(
+                "word/document.xml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                "<w:body><w:p><w:r><w:t>报名流程说明</w:t></w:r></w:p>"
+                "<w:p><w:r><w:t>报名时间：9月1日</w:t></w:r></w:p></w:body></w:document>",
+            )
+        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+        payload = ChatRequest(
+            content="总结一下",
+            attachments=[
+                __import__("ai_kb_assistant.schemas", fromlist=["ChatAttachment"]).ChatAttachment(
+                    name="报名.docx",
+                    kind="file",
+                    content=f"data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,{encoded}",
+                )
+            ],
+        )
+        formatted = chat_router._format_attachments(payload)
+        self.assertIn("【附件：报名.docx】", formatted)
+        self.assertIn("报名流程说明", formatted)
+        self.assertIn("报名时间：9月1日", formatted)
+
+    def test_watermark_ocr_fallback_detects_corner_keyword(self) -> None:
+        info = {"width": 100, "height": 100}
+        with patch.object(
+            tools_router,
+            "extract_lines",
+            return_value=[
+                {
+                    "text": "© Watermark",
+                    "score": 0.95,
+                    "x0": 60,
+                    "y0": 80,
+                    "x1": 95,
+                    "y1": 92,
+                }
+            ],
+        ):
+            box = tools_router._detect_watermark_by_ocr("data:image/png;base64,AAAA", info)
+        self.assertEqual(len(box), 1)
+        self.assertLess(box[0][0], 0.6)
+        self.assertGreater(box[0][2], 0.9)
+
+
+class BillingFilterTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.engine = create_engine("sqlite://")
+        SQLModel.metadata.create_all(self.engine)
+        self.session = Session(self.engine)
+        save_settings(
+            self.session,
+            SettingsWrite(
+                general={
+                    "providers": [
+                        {
+                            "id": "p-official",
+                            "type": "official",
+                            "name": "DeepSeek",
+                            "baseUrl": "https://api.deepseek.com/v1",
+                            "model": "deepseek-chat",
+                            "apiKey": "sk-test",
+                        },
+                        {
+                            "id": "p-local",
+                            "type": "local",
+                            "name": "Ollama",
+                            "baseUrl": "http://127.0.0.1:11434/v1",
+                            "model": "qwen2.5",
+                        },
+                    ]
+                },
+                model={
+                    "model": "deepseek-chat",
+                    "reasoningLevel": "",
+                    "configs": [{"id": "m1", "model": "deepseek-chat", "reasoningLevel": ""}],
+                },
+                shortcuts=[],
+            ),
+            PASSPHRASE,
+        )
+        billing_router.record_usage(self.session, "p-official", "deepseek-chat", 10, 5)
+        billing_router.record_usage(self.session, "p-official", "deepseek-reasoner", 20, 10)
+
+    def tearDown(self) -> None:
+        self.session.close()
+        self.engine.dispose()
+
+    def test_options_lists_providers_and_used_models(self) -> None:
+        options = billing_router.billing_options(
+            provider_id="p-official",
+            db=self.session,
+            config=ServerSettings(api_token=PASSPHRASE),
+        )
+        self.assertEqual([item.id for item in options.providers], ["p-official", "p-local"])
+        self.assertEqual(options.models, ["deepseek-chat", "deepseek-reasoner"])
+
+    def test_summary_filters_by_provider_and_model(self) -> None:
+        with patch.object(billing_router, "_fetch_balance", return_value=12.5):
+            all_summary = billing_router.billing_summary(
+                provider_id="p-official",
+                model=None,
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+            chat_summary = billing_router.billing_summary(
+                provider_id="p-official",
+                model="deepseek-chat",
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertEqual(all_summary.monthTokens, 45)
+        self.assertEqual(chat_summary.monthTokens, 15)
+        self.assertEqual(chat_summary.model, "deepseek-chat")
+        self.assertEqual(chat_summary.providerId, "p-official")
+
+    def test_summary_local_provider_unavailable(self) -> None:
+        summary = billing_router.billing_summary(
+            provider_id="p-local",
+            model=None,
+            db=self.session,
+            config=ServerSettings(api_token=PASSPHRASE),
+        )
+        self.assertFalse(summary.available)
+        self.assertEqual(summary.providerId, "p-local")
 
 
 if __name__ == "__main__":

@@ -310,9 +310,29 @@ export interface paths {
         put?: never;
         /**
          * Image Enhance
-         * @description 模型分析图片并制定参数，本地工具放大分辨率、锐化并输出 PNG。
+         * @description 模型读取图片内容后重绘或本地工具处理，输出高分辨率无水印 PNG。
          */
         post: operations["image_enhance_tools_image_enhance_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/billing/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Billing Options
+         * @description 返回账单筛选可选的提供商与模型（模型来自已有用量记录）。
+         */
+        get: operations["billing_options_billing_options_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -376,6 +396,22 @@ export interface components {
             /** Apitoken */
             apiToken: string;
         };
+        /** BillingOptions */
+        BillingOptions: {
+            /** Providers */
+            providers?: components["schemas"]["BillingProviderOption"][];
+            /** Models */
+            models?: string[];
+        };
+        /** BillingProviderOption */
+        BillingProviderOption: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Type */
+            type: string;
+        };
         /** BillingSummary */
         BillingSummary: {
             /**
@@ -408,6 +444,12 @@ export interface components {
              * @default false
              */
             available: boolean;
+            /** Providerid */
+            providerId?: string | null;
+            /** Providername */
+            providerName?: string | null;
+            /** Model */
+            model?: string | null;
         };
         /** BrowserElement */
         BrowserElement: {
@@ -482,6 +524,8 @@ export interface components {
             target?: string | null;
             /** Text */
             text?: string | null;
+            /** Value */
+            value?: string | null;
             /** Url */
             url?: string | null;
             /**
@@ -494,6 +538,25 @@ export interface components {
              * @default false
              */
             sensitive: boolean;
+        };
+        /** ChatAttachment */
+        ChatAttachment: {
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Kind
+             * @default text
+             * @enum {string}
+             */
+            kind: "text" | "image" | "file";
+            /**
+             * Content
+             * @default
+             */
+            content: string;
         };
         /** ChatRequest */
         ChatRequest: {
@@ -517,6 +580,8 @@ export interface components {
             model?: string | null;
             /** Provider */
             provider?: ("local" | "official") | null;
+            /** Attachments */
+            attachments?: components["schemas"]["ChatAttachment"][];
         };
         /** GeneralSettingsRead */
         GeneralSettingsRead: {
@@ -1648,9 +1713,45 @@ export interface operations {
             };
         };
     };
+    billing_options_billing_options_get: {
+        parameters: {
+            query?: {
+                providerId?: string | null;
+            };
+            header?: {
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingOptions"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     billing_summary_billing_summary_get: {
         parameters: {
-            query?: never;
+            query?: {
+                providerId?: string | null;
+                model?: string | null;
+            };
             header?: {
                 "X-API-Token"?: string | null;
             };

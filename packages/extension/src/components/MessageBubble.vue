@@ -1,9 +1,14 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
 import AppIcon from './AppIcon.vue';
-import type { Message } from '@ai-kb-assistant/shared';
+import ModelIcon from './ModelIcon.vue';
+import type { Message, ProviderType } from '@ai-kb-assistant/shared';
 
-const props = defineProps<{ message: Message }>();
+const props = defineProps<{
+  message: Message;
+  model?: string;
+  provider?: ProviderType;
+}>();
 const emit = defineEmits<{ (e: 'copy'): void }>();
 
 const reasoningOpen = ref(false);
@@ -33,10 +38,13 @@ async function copy() {
     </template>
 
     <template v-else>
-      <div class="avatar ai-avatar"><AppIcon name="ai" :size="14" /></div>
+      <div class="avatar ai-avatar" :class="{ 'model-avatar': model }">
+        <ModelIcon v-if="model" :model="model" :provider="provider" :size="14" />
+        <AppIcon v-else name="ai" :size="14" />
+      </div>
       <div class="bubble assistant-bubble">
         <div class="assistant-head">
-          <span class="assistant-name">AI助手</span>
+          <span class="assistant-name">{{ model || 'AI助手' }}</span>
           <button class="collapse-btn" @click="collapsed = !collapsed">
             {{ collapsed ? '展开' : '收起' }}
             <AppIcon name="minus-square" :size="12" />
@@ -91,6 +99,10 @@ async function copy() {
 .ai-avatar {
   border-radius: 7px;
   background: var(--color-primary);
+}
+.ai-avatar.model-avatar {
+  background: #fff;
+  border: 1px solid var(--color-border);
 }
 .user-avatar {
   width: 26px;

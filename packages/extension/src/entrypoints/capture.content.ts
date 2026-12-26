@@ -42,7 +42,7 @@ export default defineContentScript({
           document.removeEventListener('mousedown', onDown);
           document.removeEventListener('mousemove', onMove);
           document.removeEventListener('mouseup', onUp);
-          document.removeEventListener('keydown', onKey);
+          window.removeEventListener('keydown', onKey, true);
           cleanup();
           if (!rect && !fromCancel) {
             void browser.runtime
@@ -130,14 +130,20 @@ export default defineContentScript({
         };
 
         const onKey = (event: KeyboardEvent) => {
-          if (event.key === 'Escape') finish(null);
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+          event.stopPropagation();
+          finish(null);
         };
 
+        // 让键盘焦点回到页面，避免焦点仍停留在输入框或侧边栏导致 Esc 无法触发
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        window.focus();
         document.body.appendChild(overlay);
         document.addEventListener('mousedown', onDown);
         document.addEventListener('mousemove', onMove);
         document.addEventListener('mouseup', onUp);
-        document.addEventListener('keydown', onKey);
+        window.addEventListener('keydown', onKey, true);
       });
     }
 

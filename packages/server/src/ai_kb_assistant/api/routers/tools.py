@@ -7,6 +7,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Sequence
 from typing import Any
 
@@ -15,9 +16,14 @@ from sqlmodel import Session as DBSession
 
 from ...config import Settings as AppSettings
 from ...config import get_settings
-from ...core.image_tools import enhance_image, inspect_image, parse_enhance_plan
+from ...core.image_tools import (
+    enhance_image,
+    finalize_generated_image,
+    inspect_image,
+    parse_enhance_plan,
+)
 from ...core.llm import chat_endpoint, resolve_official_provider
-from ...core.ocr import extract_text
+from ...core.ocr import extract_lines, extract_text
 from ...core.settings import load_settings
 from ...db.session import get_session
 from ...schemas import (
@@ -83,8 +89,12 @@ TRANSLATE_BLOCKS_SYSTEM = (
     "输出行数与序号必须与输入完全一致，不要添加解释、注释或多余空行。"
 )
 PROMPT_SYSTEM = (
-    "你是专业的 AI 提示词工程师。请根据用户提供的截图文字内容，提炼核心需求，"
+    "你是专业的 AI 提示词工程师。请根据图片内容识别结果，提炼核心需求，"
     "生成一段清晰、具体、可直接使用的中文提示词。只输出提示词正文，不要解释、不要加标题。"
+)
+VISION_RECOGNIZE_SYSTEM = (
+    "你是图像识别助手。请先客观、详细地识别图片内容，包括主体、场景、人物/物体、文字、"
+    "画面风格、色彩与构图，用中文分点输出识别结果。只输出识别内容，不要生成提示词。"
 )
 
 
@@ -160,6 +170,109 @@ def _generate_prompt(
     config: AppSettings | None = None,
 ) -> str:
     return _chat_with_fallback(PROMPT_SYSTEM, text, "提示词生成", providers, config)
+
+
+def _image_parts(image: str) -> tuple[str, str, str]:
+    """把图片地址/data URL 解析成 data URL、MIME 与纯 base64。"""
+    data, mime = _load_image_bytes(image)
+    b64 = base64.b64encode(data).decode("ascii")
+    return f"data:{mime};base64,{b64}", mime, b64
+
+
+def _vision_completion(
+    image: str,
+    system_prompt: str,
+    user_prompt: str,
+    label: str,
+    providers: Sequence[ProviderRead] | None = None,
+    config: AppSettings | None = None,
+) -> str:
+    """把图片与文字一起发给支持视觉的模型；本地 Ollama 不可用时回退官方厂商。"""
+    data_url, mime, b64 = _image_parts(image)
+    try:
+        result = _chat_completion(
+            OLLAMA_CHAT_URL,
+            {
+                "model": DEFAULT_MODEL,
+                "stream": False,
+                "messages": [{"role": "user", "content": user_prompt, "images": [b64]}],
+            },
+        )
+        if result:
+            return result
+    except (urllib.error.URLError, OSError, ValueError):
+        pass
+
+    cfg = config if isinstance(config, AppSettings) else get_settings()
+    try:
+        base_url, api_key, model = resolve_official_provider(
+            providers or [],
+            cfg.official_api_key,
+            fallback_base_url=cfg.official_base_url,
+            fallback_model=cfg.official_model,
+        )
+    except ValueError:
+        raise RuntimeError(
+            f"没有可用的{label}视觉模型：本地 Ollama 未启动，且未配置官方模型接入"
+        ) from None
+
+    url, headers, anthropic = chat_endpoint(base_url, api_key)
+    if anthropic:
+        upstream: dict[str, Any] = {
+            "model": model,
+            "max_tokens": 2048,
+            "system": system_prompt,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {"type": "base64", "media_type": mime, "data": b64},
+                        },
+                        {"type": "text", "text": user_prompt},
+                    ],
+                }
+            ],
+        }
+    else:
+        upstream = {
+            "model": model,
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": user_prompt},
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                    ],
+                },
+            ],
+        }
+    try:
+        result = _chat_completion(url, upstream, headers)
+        if result:
+            return result
+    except (urllib.error.URLError, OSError, ValueError):
+        pass
+    raise RuntimeError(f"没有可用的{label}视觉模型：官方模型调用失败，请检查接入配置")
+
+
+def _recognize_image(
+    image: str,
+    providers: Sequence[ProviderRead] | None = None,
+    config: AppSettings | None = None,
+) -> str:
+    """先让视觉模型识别图片内容，再据此生成提示词。"""
+    return _vision_completion(
+        image,
+        VISION_RECOGNIZE_SYSTEM,
+        "请详细识别这张图片的内容，包括主体、场景、可见文字、风格、色彩和构图。",
+        "图片识别",
+        providers,
+        config,
+    )
 
 
 def _extract_source(image: str | None, text: str | None, empty_message: str) -> str:
@@ -285,7 +398,25 @@ def prompt(
     config: AppSettings | None = Depends(get_settings),
 ) -> PromptResponse:
     providers, cfg = _official_context(db, config)
-    source = _extract_source(payload.image, payload.text, "未识别到可用于生成提示词的文字")
+    source = ""
+    if payload.image:
+        # 先生成/识别图片内容：优先视觉模型识别，无法识别时回退本地 OCR 文字
+        try:
+            source = _recognize_image(payload.image, providers, cfg).strip()
+        except Exception:  # noqa: BLE001 - 视觉模型不可用时回退 OCR
+            source = ""
+        try:
+            ocr_text = extract_text(payload.image).strip()
+        except Exception:  # noqa: BLE001 - 无 OCR 时继续使用视觉识别结果
+            ocr_text = ""
+        if source and ocr_text and ocr_text not in source:
+            source = f"{source}\n\n截图中的文字内容：\n{ocr_text}"
+        elif not source:
+            source = ocr_text
+    elif payload.text:
+        source = payload.text.strip()
+    if not source:
+        raise api_error(status.HTTP_400_BAD_REQUEST, "EMPTY_INPUT", "未识别到可用于生成提示词的图片或文字")
     try:
         generated = _generate_prompt(source, providers, cfg)
     except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
@@ -300,12 +431,16 @@ def prompt(
 
 
 DEFAULT_ENHANCE_PROMPT = (
-    "请提升这张图片的分辨率与画面清晰度，保持主体、构图和配色不变，以 PNG 格式输出。"
+    "请提升这张图片的分辨率与画面清晰度，去除水印/角标和噪点，保持主体、构图和配色不变，以 PNG 格式输出。"
 )
 ENHANCE_PLAN_SYSTEM = (
-    "你是图像处理规划助手。你会收到图片元信息与用户需求，请只输出一个 JSON 对象，"
-    '决定本地工具参数：{"scale": 2或3或4, "sharpen": true或false, "reason": "简短中文说明"}。'
-    "默认放大 2 倍，不要输出 JSON 之外的文字。"
+    "你是图像处理规划助手。你会收到图片、图片元信息与用户需求。请先读取并理解图片内容，"
+    "识别图片中的水印/角标位置，再只输出一个 JSON 对象："
+    '{"description": "图片内容描述", "prompt": "用于重新生成高清无水印图片的详细中文提示词", '
+    '"scale": 2或3或4, "sharpen": true或false, "denoise": true或false, '
+    '"watermark": {"x": 0到1, "y": 0到1, "w": 0到1, "h": 0到1} 或 null, "reason": "简短中文说明"}。'
+    "watermark 为归一化坐标（相对图片宽高的左上角与宽高），没有水印时输出 null，"
+    "denoise 默认 false 避免模糊，默认放大 3 倍，不要输出 JSON 之外的文字。"
 )
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
@@ -337,24 +472,245 @@ def _load_image_bytes(image: str) -> tuple[bytes, str]:
     raise ValueError("不支持的图片地址，请使用页面图片链接或 data URL")
 
 
+WATERMARK_KEYWORDS = (
+    "水印",
+    "©",
+    "版权",
+    "shutterstock",
+    "getty",
+    "alamy",
+    "dreamstime",
+    "pngtree",
+    "123rf",
+    "depositphotos",
+    "视觉中国",
+    "微博",
+    "小红书",
+    "抖音",
+    "@",
+)
+
+
+def _detect_watermark_by_ocr(image: str, info: dict[str, object]) -> list[tuple[float, float, float, float]]:
+    """视觉模型未给出水印位置时，用本地 OCR 在图片角落/关键词中兜底定位水印。"""
+    width = int(info.get("width") or 0)
+    height = int(info.get("height") or 0)
+    if width <= 0 or height <= 0:
+        return []
+    try:
+        lines = extract_lines(image)
+    except Exception:  # noqa: BLE001 - OCR 不可用时跳过水印定位
+        return []
+    boxes: list[tuple[float, float, float, float]] = []
+    margin = 4
+    for line in lines:
+        text = str(line.get("text") or "").strip().lower()
+        if not text:
+            continue
+        x0, y0 = float(line["x0"]), float(line["y0"])
+        x1, y1 = float(line["x1"]), float(line["y1"])
+        cx, cy = (x0 + x1) / 2 / width, (y0 + y1) / 2 / height
+        keyword_hit = any(word in text for word in WATERMARK_KEYWORDS)
+        corner_hit = (
+            len(text) <= 16
+            and float(line.get("score") or 1.0) < 0.88
+            and ((cx > 0.62 and cy > 0.72) or (cx < 0.38 and cy > 0.72))
+        )
+        if keyword_hit or corner_hit:
+            boxes.append(
+                (
+                    max(0.0, (x0 - margin) / width),
+                    max(0.0, (y0 - margin) / height),
+                    min(1.0, (x1 + margin) / width),
+                    min(1.0, (y1 + margin) / height),
+                )
+            )
+    return boxes
+
+
 def _plan_enhancement(
     info: dict[str, object],
     prompt: str,
+    image: str,
     providers: Sequence[ProviderRead] | None,
     config: AppSettings | None,
 ) -> dict[str, object]:
-    """模型读取图片信息并制定工具参数；模型不可用时回退默认参数。"""
+    """模型读取图片并制定工具参数（含放大倍率与水印位置）；不可用时回退默认参数。"""
+    user_prompt = json.dumps({"image": info, "request": prompt}, ensure_ascii=False)
+    try:
+        output = _vision_completion(
+            image,
+            ENHANCE_PLAN_SYSTEM,
+            user_prompt,
+            "图片修复规划",
+            providers,
+            config,
+        )
+        return parse_enhance_plan(output)
+    except Exception:  # noqa: BLE001 - 视觉模型不可用时改用文本规划或默认参数
+        pass
     try:
         output = _chat_with_fallback(
             ENHANCE_PLAN_SYSTEM,
-            json.dumps({"image": info, "request": prompt}, ensure_ascii=False),
+            user_prompt,
             "图片修复规划",
             providers,
             config,
         )
     except Exception:  # noqa: BLE001 - 模型不可用时仍可用默认本地工具处理
         return parse_enhance_plan("")
-    return parse_enhance_plan(output)
+    # 文本模型看不到图片，不接受其猜测的水印位置，避免误糊大片画面
+    plan = parse_enhance_plan(output)
+    plan["watermark"] = None
+    return plan
+
+
+IMAGE_MODEL_KEYWORDS = ("image", "dall-e", "flux", "stable-diffusion", "sdxl", "imagen", "seedream")
+
+
+def _encode_multipart(
+    fields: dict[str, str],
+    files: list[tuple[str, str, str, bytes]],
+) -> tuple[bytes, str]:
+    boundary = f"----ai-kb-assistant-{uuid.uuid4().hex}"
+    chunks: list[bytes] = []
+    for name, value in fields.items():
+        chunks.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+                f"{value}\r\n"
+            ).encode("utf-8")
+        )
+    for name, filename, mime, data in files:
+        chunks.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
+                f"Content-Type: {mime}\r\n\r\n"
+            ).encode("utf-8")
+        )
+        chunks.append(data)
+        chunks.append(b"\r\n")
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def _pick_image_model(
+    payload: ImageEnhanceRequest,
+    providers: Sequence[ProviderRead] | None,
+    config: AppSettings,
+) -> str:
+    if (payload.model or "").strip():
+        return str(payload.model).strip()
+    if (config.official_image_model or "").strip():
+        return str(config.official_image_model).strip()
+    for provider in providers or []:
+        lowered = provider.model.lower()
+        if any(keyword in lowered for keyword in IMAGE_MODEL_KEYWORDS):
+            return provider.model
+    return ""
+
+
+def _parse_generated_image(body: dict[str, Any]) -> bytes | None:
+    data = body.get("data")
+    if not isinstance(data, list) or not data or not isinstance(data[0], dict):
+        return None
+    item = data[0]
+    encoded = item.get("b64_json")
+    if isinstance(encoded, str) and encoded:
+        return base64.b64decode(encoded)
+    url = item.get("url")
+    if isinstance(url, str) and url.startswith(("http://", "https://")):
+        request = urllib.request.Request(url, headers={"User-Agent": "ai-kb-assistant"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.read(MAX_IMAGE_BYTES + 1)
+    return None
+
+
+def _regenerate_with_model(
+    image_bytes: bytes,
+    mime: str,
+    plan: dict[str, object],
+    payload: ImageEnhanceRequest,
+    providers: Sequence[ProviderRead] | None,
+    config: AppSettings | None,
+) -> bytes | None:
+    """用支持图像重绘的模型读取内容后重新生成高清无水印图片；不支持时返回 None。"""
+    cfg = config if isinstance(config, AppSettings) else get_settings()
+    image_model = _pick_image_model(payload, providers, cfg)
+    if not image_model:
+        return None
+    try:
+        base_url, api_key, model = resolve_official_provider(
+            providers or [],
+            cfg.official_api_key,
+            prefer_model=image_model,
+            fallback_base_url=cfg.official_base_url,
+            fallback_model=cfg.official_image_model or cfg.official_model,
+        )
+    except ValueError:
+        return None
+    if "api.anthropic.com" in base_url:
+        return None
+
+    description = str(plan.get("description") or "").strip()
+    prompt = str(plan.get("prompt") or "").strip() or (
+        f"根据原图内容重新生成高清图片：{description or DEFAULT_ENHANCE_PROMPT}。"
+        "保持主体、构图和配色一致，彻底去除所有水印和角标，提升细节清晰度。"
+    )
+    if "水印" not in prompt:
+        prompt = f"{prompt}，去除水印和角标，保持主体内容一致"
+    root = base_url.rstrip("/")
+    headers = {"Authorization": f"Bearer {api_key}"}
+    ext = "jpg" if mime in ("image/jpeg", "image/jpg") else "png"
+
+    # 优先走图像编辑接口，在保留原图内容的基础上重绘
+    try:
+        body, content_type = _encode_multipart(
+            {
+                "model": model,
+                "prompt": prompt,
+                "n": "1",
+                "response_format": "b64_json",
+            },
+            [("image", f"source.{ext}", mime or "image/png", image_bytes)],
+        )
+        request = urllib.request.Request(
+            f"{root}/images/edits",
+            data=body,
+            headers={"Content-Type": content_type, **headers},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=120) as response:
+            result = _parse_generated_image(json.loads(response.read().decode("utf-8")))
+            if result and 0 < len(result) <= MAX_IMAGE_BYTES:
+                return result
+    except (urllib.error.URLError, OSError, ValueError, TypeError):
+        pass
+
+    # 部分兼容接口只提供文生图：用模型读取的内容描述重新生成
+    try:
+        request = urllib.request.Request(
+            f"{root}/images/generations",
+            data=json.dumps(
+                {
+                    "model": model,
+                    "prompt": prompt,
+                    "n": 1,
+                    "response_format": "b64_json",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json", **headers},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=120) as response:
+            result = _parse_generated_image(json.loads(response.read().decode("utf-8")))
+            if result and 0 < len(result) <= MAX_IMAGE_BYTES:
+                return result
+    except (urllib.error.URLError, OSError, ValueError, TypeError):
+        pass
+    return None
 
 
 @router.post("/image-enhance", response_model=ImageEnhanceResponse)
@@ -363,10 +719,11 @@ def image_enhance(
     db: DBSession = Depends(get_session),
     config: AppSettings = Depends(get_settings),
 ) -> ImageEnhanceResponse:
-    """模型分析图片并制定参数，本地工具放大分辨率、锐化并输出 PNG。"""
+    """模型读取图片内容后重绘或本地工具处理，输出高分辨率无水印 PNG。"""
     providers, cfg = _official_context(db, config)
+    prompt = (payload.prompt or "").strip() or DEFAULT_ENHANCE_PROMPT
     try:
-        image_bytes, _mime = _load_image_bytes(payload.image)
+        image_bytes, mime = _load_image_bytes(payload.image)
     except (ValueError, OSError, urllib.error.URLError) as exc:
         raise api_error(
             status.HTTP_400_BAD_REQUEST,
@@ -376,14 +733,37 @@ def image_enhance(
 
     try:
         info = inspect_image(image_bytes)
-        plan = _plan_enhancement(
-            info, (payload.prompt or "").strip() or DEFAULT_ENHANCE_PROMPT, providers, cfg
+        plan = _plan_enhancement(info, prompt, payload.image, providers, cfg)
+        source_width = int(info.get("width") or 0)
+        source_height = int(info.get("height") or 0)
+        scale = int(plan["scale"])
+        regenerated = _regenerate_with_model(
+            image_bytes, mime, plan, payload, providers, cfg
         )
-        enhanced, width, height = enhance_image(
-            image_bytes,
-            scale=int(plan["scale"]),
-            sharpen=bool(plan["sharpen"]),
-        )
+        if regenerated is not None:
+            enhanced, width, height = finalize_generated_image(
+                regenerated,
+                source_width,
+                source_height,
+                sharpen=bool(plan["sharpen"]),
+            )
+        else:
+            watermarks: list[tuple[float, float, float, float]] = []
+            raw_watermark = plan.get("watermark")
+            if isinstance(raw_watermark, tuple) and len(raw_watermark) == 4:
+                watermarks.append(raw_watermark)
+            elif isinstance(raw_watermark, list):
+                watermarks.extend(
+                    item for item in raw_watermark if isinstance(item, tuple) and len(item) == 4
+                )
+            watermarks.extend(_detect_watermark_by_ocr(payload.image, info))
+            enhanced, width, height = enhance_image(
+                image_bytes,
+                scale=scale,
+                sharpen=bool(plan["sharpen"]),
+                denoise=bool(plan.get("denoise", False)),
+                watermark=watermarks or None,
+            )
     except ValueError as exc:
         raise api_error(
             status.HTTP_400_BAD_REQUEST,
@@ -401,9 +781,9 @@ def image_enhance(
     data_url = f"data:image/png;base64,{base64.b64encode(enhanced).decode('ascii')}"
     return ImageEnhanceResponse(
         image=data_url,
-        prompt=DEFAULT_ENHANCE_PROMPT,
+        prompt=prompt,
         filename=f"ai-enhance-{int(time.time())}.png",
-        scale=int(plan["scale"]),
+        scale=scale,
         width=width,
         height=height,
     )

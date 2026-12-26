@@ -68,6 +68,20 @@ export interface BillingSummary {
   monthAmount: number;
   /** 本地模式无计费数据。 */
   available: boolean;
+  providerId?: string | null;
+  providerName?: string | null;
+  model?: string | null;
+}
+
+export interface BillingProviderOption {
+  id: string;
+  name: string;
+  type: ProviderType | string;
+}
+
+export interface BillingOptions {
+  providers: BillingProviderOption[];
+  models: string[];
 }
 
 export interface GeneralSettings {

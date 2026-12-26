@@ -1,4 +1,10 @@
-import type { BillingSummary, Message, Session, Settings } from '@ai-kb-assistant/shared';
+import type {
+  BillingOptions,
+  BillingSummary,
+  Message,
+  Session,
+  Settings,
+} from '@ai-kb-assistant/shared';
 import { callBackground } from './messaging';
 import type { BrowserPageSnapshot, BrowserPlan } from './browser-agent';
 
@@ -131,8 +137,26 @@ export const api = {
       body: { apiToken },
     }),
 
-  billing: () =>
-    callBackground<BillingSummary>({ kind: 'api', method: 'GET', path: '/billing/summary' }),
+  billingOptions: (providerId?: string) => {
+    const qs = providerId ? `?providerId=${encodeURIComponent(providerId)}` : '';
+    return callBackground<BillingOptions>({
+      kind: 'api',
+      method: 'GET',
+      path: `/billing/options${qs}`,
+    });
+  },
+
+  billing: (providerId?: string, model?: string) => {
+    const q = new URLSearchParams();
+    if (providerId) q.set('providerId', providerId);
+    if (model) q.set('model', model);
+    const qs = q.toString();
+    return callBackground<BillingSummary>({
+      kind: 'api',
+      method: 'GET',
+      path: `/billing/summary${qs ? `?${qs}` : ''}`,
+    });
+  },
 
   translateText: (text: string, targetLang = '简体中文') =>
     callBackground<{ text: string; source_text?: string }>({

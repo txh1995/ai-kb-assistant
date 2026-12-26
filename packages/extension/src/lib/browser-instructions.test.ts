@@ -1,0 +1,28 @@
+import { describe, expect, it } from 'vitest';
+import { parseBrowserInstructions } from './browser-instructions';
+
+describe('parseBrowserInstructions', () => {
+  it('把常见的直接操作步骤解析成动作列表', () => {
+    const steps = parseBrowserInstructions(
+      '打开 https://example.com\n在搜索框输入 报名流程 并点击搜索\n向下滚动\n返回上一页',
+    );
+    expect(steps?.map((step) => step.action)).toEqual([
+      'navigate',
+      'input',
+      'click',
+      'scroll',
+      'back',
+    ]);
+    expect(steps?.[1]).toMatchObject({
+      action: 'input',
+      text: '搜索框',
+      value: '报名流程',
+    });
+    expect(steps?.[2]).toMatchObject({ action: 'click', text: '搜索' });
+    expect(steps?.[3]).toMatchObject({ action: 'scroll', text: 'down' });
+  });
+
+  it('无法识别为直接指令时交给模型规划', () => {
+    expect(parseBrowserInstructions('帮我总结一下这个页面并找找报名时间')).toBeNull();
+  });
+});

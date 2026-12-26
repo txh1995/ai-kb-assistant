@@ -5,6 +5,12 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 
+class ChatAttachment(BaseModel):
+    name: str = ""
+    kind: Literal["text", "image", "file"] = "text"
+    content: str = ""
+
+
 class ChatRequest(BaseModel):
     session_id: str | None = None
     content: str = Field(min_length=1)
@@ -13,6 +19,7 @@ class ChatRequest(BaseModel):
     web_search: bool = False
     model: str | None = None
     provider: Literal["local", "official"] | None = None
+    attachments: list[ChatAttachment] = Field(default_factory=list)
 
 
 class StopRequest(BaseModel):
@@ -53,11 +60,12 @@ class BrowserStep(BaseModel):
     action: Literal["click", "input", "scroll", "navigate", "back", "wait", "extract"]
     target: str | None = None
     text: str | None = None
+    value: str | None = None
     url: str | None = None
     reason: str = ""
     sensitive: bool = False
 
-    @field_validator("target", "text", "url", mode="before")
+    @field_validator("target", "text", "value", "url", mode="before")
     @classmethod
     def coerce_scalar(cls, value: object) -> object:
         if isinstance(value, (int, float)) and not isinstance(value, bool):

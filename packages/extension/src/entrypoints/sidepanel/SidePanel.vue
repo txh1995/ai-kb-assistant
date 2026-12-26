@@ -13,10 +13,13 @@ import { startShortcutListener, type ShortcutBinding } from '../../lib/shortcut-
 import { callBackground, streamChat, type CaptureMode } from '../../lib/messaging';
 import {
   executeBrowserStep,
+  getActiveTabId,
   snapshotActiveTab,
   startImagePicker,
+  waitForTabReady,
   type BrowserStep,
 } from '../../lib/browser-agent';
+import { parseBrowserInstructions } from '../../lib/browser-instructions';
 import {
   clearBrowserModeRequest,
   clearCaptureResult,
@@ -30,7 +33,7 @@ import {
   type CaptureResult,
   type PendingSelection,
 } from '../../lib/storage';
-import type { Message, StreamEvent, Session } from '@ai-kb-assistant/shared';
+import type { Message, StreamEvent, Session, ProviderType } from '@ai-kb-assistant/shared';
 
 const messages = ref<Message[]>([]);
 const input = ref('');
@@ -93,6 +96,9 @@ interface BrowserTask {
 }
 const browserTask = ref<BrowserTask | null>(null);
 const browserMode = computed(() => activeMenu.value === 'browser' && view.value === 'chat');
+const activeModel = ref('');
+const activeProvider = ref<ProviderType | undefined>(undefined);
+let sendToken = 0;
 const browserTaskRunning = computed(() => {
   const status = browserTask.value?.status;
   return status === 'planning' || status === 'running' || status === 'confirm';
@@ -129,22 +135,67 @@ const SENSITIVE_WORDS = [
   '同意',
   '授权',
 ];
-interface PendingFile {
-  id: string;
-  file: File;
-}
-
 interface Attachment {
   id: string;
   name: string;
   size: number;
   isImage: boolean;
   thumbnail?: string;
+  dataUrl?: string;
+  content?: string;
+  reading?: boolean;
+  readError?: string;
 }
+const attachmentTasks = new Map<string, Promise<void>>();
 
 const IMAGE_EXTENSIONS = new Set(['PNG', 'JPG', 'JPEG', 'GIF', 'WEBP', 'BMP', 'SVG']);
+const TEXT_EXTENSIONS = new Set([
+  'TXT',
+  'MD',
+  'MARKDOWN',
+  'JSON',
+  'CSV',
+  'TSV',
+  'LOG',
+  'XML',
+  'YAML',
+  'YML',
+  'HTML',
+  'HTM',
+  'CSS',
+  'JS',
+  'TS',
+  'JSX',
+  'TSX',
+  'PY',
+  'JAVA',
+  'C',
+  'CPP',
+  'CS',
+  'GO',
+  'RS',
+  'SH',
+  'SQL',
+  'INI',
+  'TOML',
+  'ENV',
+]);
+const DOCUMENT_EXTENSIONS = new Set([
+  'PDF',
+  'DOC',
+  'DOCX',
+  'XLS',
+  'XLSX',
+  'XLSM',
+  'PPT',
+  'PPTX',
+  'RTF',
+  'ODT',
+]);
+const MAX_TEXT_ATTACHMENT_CHARS = 60000;
+const MAX_IMAGE_ATTACHMENT_BYTES = 4 * 1024 * 1024;
+const MAX_DOCUMENT_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const fileInput = ref<HTMLInputElement | null>(null);
-const pendingFiles = ref<PendingFile[]>([]);
 const attachments = ref<Attachment[]>([]);
 const attachmentScroll = ref<HTMLElement | null>(null);
 const canScrollLeft = ref(false);
@@ -215,12 +266,14 @@ async function startCapture(mode: CaptureMode) {
 }
 
 async function cancelCapture() {
+  translatePageToken += 1;
   captureMode.value = null;
   captureStarting.value = false;
   setCaptureProcessing(false);
   hideCaptureError();
   activeMenu.value = 'new';
   await callBackground({ kind: 'cancelCapture' }).catch(() => undefined);
+  await callBackground({ kind: 'clearPageTranslations' }).catch(() => undefined);
   await clearCaptureResult();
 }
 
@@ -249,8 +302,10 @@ function consumeBrowserModeRequest(timestamp: number | null | undefined) {
 }
 
 /** 翻译整页：按段提取正文，翻译后直接插入对应原文下方。 */
+let translatePageToken = 0;
 async function translatePage() {
   if (captureProcessing.value) return;
+  const token = ++translatePageToken;
   captureResult.value = null;
   hideCaptureError();
   activeCaptureOrigin.value = 'page';
@@ -261,13 +316,15 @@ async function translatePage() {
       { kind: 'translatePageInline' },
       120000,
     );
+    if (token !== translatePageToken) return;
     captureResult.value = {
       mode: 'translate',
       origin: 'page',
-      text: `已在页面中插入 ${result.count} 段译文，可点击右下角「关闭整页译文」清除`,
+      text: `已在页面中插入 ${result.count} 段译文，可点击右下角按钮或按 Esc 关闭整页译文`,
       updatedAt: Date.now(),
     };
   } catch (e) {
+    if (token !== translatePageToken) return;
     const message = (e as Error).message || '翻译整页失败，请稍后重试';
     captureResult.value = {
       mode: 'translate',
@@ -278,8 +335,10 @@ async function translatePage() {
     };
     showCaptureError(message);
   } finally {
-    setCaptureProcessing(false);
-    captureMode.value = null;
+    if (token === translatePageToken) {
+      setCaptureProcessing(false);
+      captureMode.value = null;
+    }
   }
 }
 
@@ -330,9 +389,13 @@ function applyCaptureResult(result: CaptureResult) {
 }
 
 async function closeCaptureResult() {
+  const origin = captureResult.value?.origin;
   captureResult.value = null;
   hideCaptureError();
   await clearCaptureResult();
+  if (origin === 'page') {
+    await callBackground({ kind: 'clearPageTranslations' }).catch(() => undefined);
+  }
 }
 
 async function closeCaptureError() {
@@ -356,6 +419,7 @@ async function copyCaptureText() {
 async function openHistorySession(session: Session) {
   disconnect?.();
   currentSession.value = session;
+  activeModel.value = session.model || activeModel.value;
   error.value = '';
   streaming.value = false;
   try {
@@ -386,6 +450,8 @@ watch(view, (next) => {
         Boolean(settings.model.reasoningLevel) &&
         settings.model.reasoningLevel !== '关闭' &&
         settings.model.reasoningLevel !== '标准推理';
+      activeModel.value = settings.model.model || '';
+      activeProvider.value = settings.general.providers[0]?.type;
     });
   }
 });
@@ -393,12 +459,15 @@ watch(view, (next) => {
 onMounted(async () => {
   const settings = await getSettings();
   shortcutBindings = settings.shortcuts;
+  activeModel.value = settings.model.model || '';
+  activeProvider.value = settings.general.providers[0]?.type;
   startShortcutListener(() => (view.value === 'settings' ? [] : shortcutBindings));
   deepThinking.value =
     Boolean(settings.model.reasoningLevel) &&
     settings.model.reasoningLevel !== '关闭' &&
     settings.model.reasoningLevel !== '标准推理';
   messages.value = [];
+  window.addEventListener('keydown', onGlobalKeydown, true);
 
   browser.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
@@ -441,6 +510,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', onGlobalKeydown, true);
   setCaptureProcessing(false);
   void cancelCapture();
 });
@@ -478,45 +548,58 @@ function onFilesPicked(event: Event) {
   const files = Array.from(target.files ?? []);
   target.value = '';
   if (!files.length) return;
-  pendingFiles.value = files.map((file) => ({ id: crypto.randomUUID(), file }));
-}
-
-function removePendingFile(id: string) {
-  pendingFiles.value = pendingFiles.value.filter((item) => item.id !== id);
-}
-
-function cancelPendingFiles() {
-  pendingFiles.value = [];
-}
-
-function confirmPendingFiles() {
-  const files = pendingFiles.value.map((item) => item.file);
-  pendingFiles.value = [];
   activeMenu.value = 'new';
   for (const file of files) void addAttachment(file);
 }
 
-async function addAttachment(file: File) {
-  const isImage = IMAGE_EXTENSIONS.has(getFileExtension(file.name));
-  const item: Attachment = {
+function addAttachment(file: File): Promise<void> {
+  const extension = getFileExtension(file.name);
+  const isImage = IMAGE_EXTENSIONS.has(extension);
+  const item: Attachment = reactive({
     id: crypto.randomUUID(),
     name: file.name,
     size: file.size,
     isImage,
-  };
+    reading: true,
+  });
   attachments.value.push(item);
   void scrollAttachmentsToEnd();
 
-  if (isImage) {
+  const task = (async () => {
     try {
-      item.thumbnail = await readAsDataUrl(file);
+      if (isImage) {
+        if (file.size > MAX_IMAGE_ATTACHMENT_BYTES) {
+          item.readError = '图片过大，无法发送给模型';
+        } else {
+          const dataUrl = await readAsDataUrl(file);
+          item.thumbnail = dataUrl;
+          item.dataUrl = dataUrl;
+        }
+      } else if (TEXT_EXTENSIONS.has(extension) || file.type.startsWith('text/')) {
+        const text = await file.text();
+        item.content = text.slice(0, MAX_TEXT_ATTACHMENT_CHARS);
+      } else if (DOCUMENT_EXTENSIONS.has(extension)) {
+        if (file.size > MAX_DOCUMENT_ATTACHMENT_BYTES) {
+          item.readError = '文件过大，无法上传给模型';
+        } else {
+          item.dataUrl = await readAsDataUrl(file);
+        }
+      } else {
+        item.readError = '暂不支持读取该文件内容';
+      }
     } catch {
-      item.thumbnail = '';
+      item.readError = '读取文件内容失败';
+    } finally {
+      item.reading = false;
     }
-  }
+  })();
+  attachmentTasks.set(item.id, task);
+  void task.finally(() => attachmentTasks.delete(item.id));
+  return task;
 }
 
 function removeAttachment(id: string) {
+  attachmentTasks.delete(id);
   attachments.value = attachments.value.filter((item) => item.id !== id);
   void nextTick(updateAttachmentScroll);
 }
@@ -558,7 +641,7 @@ async function ensureSession(firstMessage?: string): Promise<string> {
 
 function isSensitiveStep(step: BrowserStep): boolean {
   if (step.sensitive) return true;
-  const text = `${step.reason ?? ''} ${step.text ?? ''} ${step.url ?? ''}`;
+  const text = `${step.reason ?? ''} ${step.text ?? ''} ${step.value ?? ''} ${step.url ?? ''}`;
   return SENSITIVE_WORDS.some((word) => text.includes(word));
 }
 
@@ -635,25 +718,41 @@ async function runBrowserTask() {
   await scrollToBottom();
 
   try {
-    const { tabId, snapshot } = await snapshotActiveTab();
-    if (token !== browserTaskToken) return;
-    const settings = await getSettings();
-    const plan = await api.browserPlan({
-      task: content,
-      page: snapshot,
-      model: settings.model.model,
-      provider: settings.general.providers[0]?.type,
-    });
-    if (token !== browserTaskToken) return;
-    task.summary = plan.summary;
-    task.steps = (plan.steps ?? []).map((step) => ({
+    const directSteps = parseBrowserInstructions(content);
+    let steps: BrowserStep[];
+    let summary = '';
+    let tabId: number;
+    let pageUrl = '';
+    if (directSteps) {
+      // 直接按用户输入的操作步骤执行，不依赖模型规划
+      tabId = await getActiveTabId();
+      steps = directSteps;
+      summary = `已按输入步骤直接执行（共 ${directSteps.length} 步）`;
+    } else {
+      const snapshotResult = await snapshotActiveTab();
+      tabId = snapshotResult.tabId;
+      pageUrl = snapshotResult.snapshot.url;
+      if (token !== browserTaskToken) return;
+      const settings = await getSettings();
+      const plan = await api.browserPlan({
+        task: content,
+        page: snapshotResult.snapshot,
+        model: settings.model.model,
+        provider: settings.general.providers[0]?.type,
+      });
+      if (token !== browserTaskToken) return;
+      steps = plan.steps ?? [];
+      summary = plan.summary || '';
+    }
+    task.summary = summary;
+    task.steps = steps.map((step) => ({
       ...step,
       status: 'pending' as const,
       message: '',
     }));
     if (!task.steps.length) {
       task.status = 'done';
-      task.message = plan.summary || '模型未返回可执行步骤，请补充更具体的任务描述';
+      task.message = summary || '模型未返回可执行步骤，请补充更具体的任务描述';
       await scrollToBottom();
       return;
     }
@@ -702,11 +801,15 @@ async function runBrowserTask() {
       if (result.text) extracted = result.text;
 
       const isNavigation =
+        Boolean(result.navigated) ||
         step.action === 'navigate' ||
         step.action === 'back' ||
-        (step.action === 'click' && !!result.url && result.url !== snapshot.url);
+        (step.action === 'click' && !!result.url && result.url !== pageUrl);
       if (isNavigation) {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+        if (token !== browserTaskToken) return;
+        const ready = await waitForTabReady(tabId, pageUrl);
+        if (token !== browserTaskToken) return;
+        pageUrl = ready.url || result.url || pageUrl;
       }
     }
     task.status = 'done';
@@ -739,20 +842,31 @@ async function send() {
   if (!content || streaming.value) return;
   error.value = '';
   input.value = '';
+  // 等待附件内容读取完成，避免刚选完文件就发送时内容还没读入
+  const pendingReads = attachments.value
+    .map((item) => attachmentTasks.get(item.id))
+    .filter((task): task is Promise<void> => Boolean(task));
+  if (pendingReads.length) await Promise.allSettled(pendingReads);
+
+  const sentAttachments = attachments.value.map((item) => ({ ...item }));
   attachments.value = [];
+  const attachmentNames = sentAttachments.map((item) => item.name);
+  const displayContent = attachmentNames.length
+    ? `${content}\n\n[附件] ${attachmentNames.join('、')}`
+    : content;
 
   const userMsg: Message = {
     id: crypto.randomUUID(),
     sessionId: currentSession.value?.id ?? '',
     role: 'user',
-    content,
+    content: displayContent,
     status: 'done',
     createdAt: new Date().toISOString(),
   };
   messages.value.push(userMsg);
 
   const aiId = crypto.randomUUID();
-  const aiMsg: Message = {
+  const aiMsg = reactive<Message>({
     id: aiId,
     sessionId: currentSession.value?.id ?? '',
     role: 'assistant',
@@ -760,16 +874,35 @@ async function send() {
     reasoning: '',
     status: 'streaming',
     createdAt: new Date().toISOString(),
-  };
+  });
   messages.value.push(aiMsg);
   streaming.value = true;
+  const token = ++sendToken;
   await scrollToBottom();
 
   try {
     const sessionId = await ensureSession(content);
+    if (token !== sendToken) return;
     userMsg.sessionId = sessionId;
     aiMsg.sessionId = sessionId;
     const settings = await getSettings();
+    const attachmentPayload = sentAttachments.map((item) => ({
+      name: item.name,
+      kind: item.isImage
+        ? ('image' as const)
+        : item.dataUrl
+          ? ('file' as const)
+          : ('text' as const),
+      content: item.isImage
+        ? (item.dataUrl ?? '')
+        : item.dataUrl
+          ? item.dataUrl
+          : item.content && item.content.trim()
+            ? item.content
+            : item.readError
+              ? `（${item.readError}）`
+              : '（文件内容为空）',
+    }));
 
     disconnect = streamChat(
       {
@@ -778,10 +911,12 @@ async function send() {
         content,
         deepThinking: deepThinking.value,
         webSearch: webSearch.value,
-        model: settings.model.model,
-        provider: settings.general.providers[0]?.type,
+        model: activeModel.value || settings.model.model,
+        provider: activeProvider.value ?? settings.general.providers[0]?.type,
+        attachments: attachmentPayload,
       },
       (event: StreamEvent) => {
+        if (token !== sendToken) return;
         switch (event.type) {
           case 'delta':
             aiMsg.content += event.text;
@@ -803,12 +938,14 @@ async function send() {
         void scrollToBottom();
       },
       (err) => {
+        if (token !== sendToken) return;
         error.value = err.message;
         aiMsg.status = 'error';
         streaming.value = false;
       },
     );
   } catch (e) {
+    if (token !== sendToken) return;
     error.value = (e as Error).message;
     aiMsg.status = 'error';
     aiMsg.content = `请求失败：${error.value}`;
@@ -817,38 +954,78 @@ async function send() {
 }
 
 async function stop() {
-  if (currentSession.value) {
+  sendToken += 1;
+  streaming.value = false;
+  const sessionId = currentSession.value?.id;
+  disconnect?.();
+  disconnect = null;
+  messages.value.forEach((m) => {
+    if (m.status === 'streaming') m.status = 'stopped';
+  });
+  if (sessionId) {
     try {
-      await api.stop(currentSession.value.id);
+      await api.stop(sessionId);
     } catch {
       /* ignore */
     }
   }
-  disconnect?.();
-  streaming.value = false;
-  messages.value.forEach((m) => {
-    if (m.status === 'streaming') m.status = 'stopped';
-  });
 }
 
 async function onMenu(action: MenuAction) {
-  if (action === 'browser') {
-    if (activeMenu.value === 'browser' && view.value === 'chat') {
+  if (action === 'new') {
+    if (activeMenu.value === 'browser' || browserTask.value) closeBrowserTask();
+    newSession();
+    view.value = 'chat';
+    activeMenu.value = 'new';
+    return;
+  }
+  if (view.value === 'chat' && activeMenu.value === action) {
+    // 再次点击同一个菜单项即取消/退出当前模式
+    if (action === 'history') {
+      view.value = 'chat';
+      activeMenu.value = 'new';
+      return;
+    }
+    if (action === 'browser') {
       exitBrowserMode();
       return;
     }
+    if (action === 'ocr' || action === 'translate' || action === 'prompt') {
+      await cancelCapture();
+      return;
+    }
+    if (action === 'image_enhance') {
+      await cancelImageEnhance();
+      return;
+    }
+    if (action === 'translate_page') {
+      translatePageToken += 1;
+      activeMenu.value = 'new';
+      captureMode.value = null;
+      setCaptureProcessing(false);
+      captureResult.value = null;
+      await callBackground({ kind: 'clearPageTranslations' }).catch(() => undefined);
+      return;
+    }
+    if (action === 'upload') {
+      openFilePicker();
+      return;
+    }
+  }
+  if (action === 'browser') {
     view.value = 'chat';
     activeMenu.value = 'browser';
+    return;
+  }
+  if (action === 'history' && view.value === 'history') {
+    view.value = 'chat';
+    activeMenu.value = 'new';
     return;
   }
   if (activeMenu.value === 'browser' || browserTask.value) closeBrowserTask();
   else if (browserTaskRunning.value) stopBrowserTask();
   activeMenu.value = action;
   switch (action) {
-    case 'new':
-      newSession();
-      view.value = 'chat';
-      break;
     case 'history':
       view.value = 'history';
       break;
@@ -885,6 +1062,55 @@ function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
     handleSend();
+  }
+}
+
+async function cancelImageEnhance() {
+  captureResult.value = null;
+  imageEnhanceError.value = '';
+  if (activeMenu.value === 'image_enhance') activeMenu.value = 'new';
+  await callBackground({ kind: 'cancelImagePicker' }).catch(() => undefined);
+}
+
+/** 全局 Esc：依次关闭弹窗/取消截图/退出浏览器控制/取消图片选择/关闭结果面板。 */
+function onGlobalKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || view.value === 'settings') return;
+  let handled = false;
+  if (view.value === 'history') {
+    view.value = 'chat';
+    activeMenu.value = 'new';
+    handled = true;
+  } else if (captureStarting.value || captureMode.value || captureProcessing.value) {
+    void cancelCapture();
+    handled = true;
+  } else if (activeMenu.value === 'image_enhance') {
+    void cancelImageEnhance();
+    handled = true;
+  } else if (browserMode.value || browserTaskRunning.value || browserTask.value) {
+    stopBrowserTask();
+    exitBrowserMode();
+    handled = true;
+  } else if (captureResult.value) {
+    void closeCaptureResult();
+    activeMenu.value = 'new';
+    handled = true;
+  } else if (error.value) {
+    error.value = '';
+    handled = true;
+  } else if (browserError.value) {
+    browserError.value = '';
+    handled = true;
+  } else if (imageEnhanceError.value) {
+    imageEnhanceError.value = '';
+    handled = true;
+  }
+  if (activeMenu.value !== 'new') {
+    activeMenu.value = 'new';
+    handled = true;
+  }
+  if (handled) {
+    event.preventDefault();
+    event.stopPropagation();
   }
 }
 </script>
@@ -941,7 +1167,13 @@ function onKeydown(event: KeyboardEvent) {
                   <p>{{ WELCOME }}</p>
                 </div>
               </template>
-              <MessageBubble v-for="m in messages" :key="m.id" :message="m" />
+              <MessageBubble
+                v-for="m in messages"
+                :key="m.id"
+                :message="m"
+                :model="activeModel"
+                :provider="activeProvider"
+              />
               <div v-if="browserTask" class="browser-task-card">
                 <div class="browser-task-head">
                   <strong>浏览器控制任务</strong>
@@ -1058,7 +1290,11 @@ function onKeydown(event: KeyboardEvent) {
                         <div class="attachment-text">
                           <div class="attachment-name">{{ item.name }}</div>
                           <div class="attachment-meta">
-                            {{ getFileExtension(item.name) }} {{ formatFileSize(item.size) }}
+                            {{
+                              item.reading
+                                ? '读取中…'
+                                : item.readError || `${getFileExtension(item.name)} ${formatFileSize(item.size)}`
+                            }}
                           </div>
                         </div>
                       </template>
@@ -1144,41 +1380,6 @@ function onKeydown(event: KeyboardEvent) {
     >
       <span class="loading-spinner light" aria-hidden="true" />
       <span>{{ captureLoadingText }}</span>
-    </div>
-
-    <div v-if="pendingFiles.length" class="confirm-overlay" @click.self="cancelPendingFiles">
-      <div class="confirm-dialog" role="dialog" aria-modal="true" aria-label="确认添加文件">
-        <div class="confirm-head">
-          <strong>确认添加文件</strong>
-          <button type="button" class="confirm-close" v-tooltip="'取消'" @click="cancelPendingFiles">
-            <AppIcon name="close" :size="13" />
-          </button>
-        </div>
-        <p class="confirm-tip">已选择 {{ pendingFiles.length }} 个文件，确认后将加入输入框上方。</p>
-        <div class="confirm-list">
-          <div v-for="item in pendingFiles" :key="item.id" class="confirm-item">
-            <span class="attachment-icon"><AppIcon name="file" :size="16" /></span>
-            <div class="confirm-item-text">
-              <div class="attachment-name">{{ item.file.name }}</div>
-              <div class="attachment-meta">
-                {{ getFileExtension(item.file.name) }} {{ formatFileSize(item.file.size) }}
-              </div>
-            </div>
-            <button
-              type="button"
-              class="confirm-item-remove"
-              v-tooltip="'移除'"
-              @click="removePendingFile(item.id)"
-            >
-              <AppIcon name="close" :size="11" />
-            </button>
-          </div>
-        </div>
-        <div class="confirm-actions">
-          <button type="button" class="confirm-cancel" @click="cancelPendingFiles">取消</button>
-          <button type="button" class="confirm-ok" @click="confirmPendingFiles">确认添加</button>
-        </div>
-      </div>
     </div>
   </div>
 </template>

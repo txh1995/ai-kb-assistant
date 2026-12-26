@@ -1,0 +1,117 @@
+import type { BrowserStep } from './browser-agent';
+
+const SPLIT_PATTERN =
+  /(?:\r?\n+|；|;|然后|接着|并且|并(?=\s*(?:点击|单击|点一下|点|按|输入|填写|填入|滚动|滑动|下滑|上滑|打开|访问|前往|返回|等待|提取|获取|读取)))/u;
+
+function cleanSegment(value: string): string {
+  return value
+    .trim()
+    .replace(/^[,，、。.]+|[,，、。.]+$/gu, '')
+    .replace(/^(?:请|帮我|麻烦|我要|我想)\s*/u, '')
+    .trim();
+}
+
+function looksLikeUrl(value: string): boolean {
+  const trimmed = value.trim();
+  return /^https?:\/\//i.test(trimmed) || /^www\./i.test(trimmed) || /^[\w-]+(?:\.[\w-]+)+(?:\/\S*)?$/u.test(trimmed);
+}
+
+function parseSegment(raw: string): BrowserStep | null {
+  const segment = cleanSegment(raw);
+  if (!segment) return null;
+
+  const backMatch = /^(?:返回上一页|回上一页|后退|返回)$/u.exec(segment);
+  if (backMatch) {
+    return { action: 'back', reason: '返回上一页' };
+  }
+
+  const waitMatch = /^(?:等待|等)\s*(\d+(?:\.\d+)?)\s*(秒|毫秒|s|ms)?$/iu.exec(segment);
+  if (waitMatch) {
+    const amount = Number.parseFloat(waitMatch[1]);
+    const unit = (waitMatch[2] ?? '秒').toLowerCase();
+    const ms = Math.round(unit.startsWith('ms') || unit.includes('毫秒') ? amount : amount * 1000);
+    return { action: 'wait', text: String(ms), reason: `等待 ${ms} 毫秒` };
+  }
+
+  if (
+    /^(?:提取|获取|读取|抓取)(?:当前)?(?:页面)?(?:文字|文本|内容|正文)$/u.test(segment) ||
+    /^(?:提取|获取|读取|抓取)页面$/u.test(segment)
+  ) {
+    return { action: 'extract', reason: '提取页面文本' };
+  }
+
+  const navigateMatch = /^(?:打开|访问|前往|进入|跳转到?|去)\s*(.+)$/u.exec(segment);
+  if (navigateMatch) {
+    const target = navigateMatch[1].trim().replace(/^["'“”「」]+|["'“”「」]+$/gu, '');
+    if (!looksLikeUrl(target)) return null;
+    return {
+      action: 'navigate',
+      url: /^https?:\/\//i.test(target) ? target : `https://${target}`,
+      reason: `打开页面：${target}`,
+    };
+  }
+
+  const scrollMatch = /^(?:把页面)?(?:向)?(上|下|左|右)?(?:滚动|滑动|滚|滑)(?:到|至)?(.*)$/u.exec(segment);
+  if (scrollMatch) {
+    const dirWord = `${scrollMatch[1] ?? ''}${scrollMatch[2] ?? ''}`;
+    let direction = 'down';
+    if (dirWord.includes('上') || dirWord.includes('顶')) {
+      direction = dirWord.includes('顶') ? 'top' : 'up';
+    } else if (dirWord.includes('下') || dirWord.includes('底')) {
+      direction = dirWord.includes('底') ? 'bottom' : 'down';
+    }
+    return { action: 'scroll', text: direction, reason: `滚动页面（${direction}）` };
+  }
+
+  const inputInMatch =
+    /^(?:在|向|往)?\s*(.+?)\s*(?:中|里|内)?\s*(?:输入|填写|填入)\s*[:：]?\s*(.*)$/u.exec(segment);
+  if (inputInMatch && !/^(?:输入|填写|填入)/u.test(segment)) {
+    const rawField = inputInMatch[1].trim();
+    const field =
+      rawField.replace(/(输入框|文本框|搜索框|搜索栏|框|栏)$/u, '').trim() || rawField;
+    const value = inputInMatch[2].trim().replace(/^["'“”「」]+|["'“”「」]+$/gu, '');
+    if (!value) return null;
+    return {
+      action: 'input',
+      text: field,
+      value,
+      reason: `在「${field}」输入：${value}`,
+    };
+  }
+
+  const plainInputMatch = /^(?:输入|填写|填入)\s*[:：]?\s*(.+)$/u.exec(segment);
+  if (plainInputMatch) {
+    const value = plainInputMatch[1].trim().replace(/^["'“”「」]+|["'“”「」]+$/gu, '');
+    if (!value) return null;
+    return { action: 'input', value, reason: `输入内容：${value}` };
+  }
+
+  const clickMatch = /^(?:点击|单击|点一下|点按|点|按)\s*(.+)$/u.exec(segment);
+  if (clickMatch) {
+    const target = clickMatch[1]
+      .trim()
+      .replace(/^["'“”「」]+|["'“”「」]+$/gu, '')
+      .replace(/^(?:页面上的|页面中的|这个|那个)\s*/u, '')
+      .trim();
+    if (!target) return null;
+    return { action: 'click', text: target, reason: `点击：${target}` };
+  }
+
+  return null;
+}
+
+/** 把用户输入的直接操作步骤解析为可执行动作；包含无法识别的描述时返回 null 交给模型规划。 */
+export function parseBrowserInstructions(input: string): BrowserStep[] | null {
+  const segments = input
+    .split(SPLIT_PATTERN)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (!segments.length || segments.length > 12) return null;
+  const steps: BrowserStep[] = [];
+  for (const segment of segments) {
+    const step = parseSegment(segment);
+    if (!step) return null;
+    steps.push(step);
+  }
+  return steps;
+}

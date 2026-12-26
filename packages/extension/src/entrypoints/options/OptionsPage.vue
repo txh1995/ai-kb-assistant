@@ -17,6 +17,7 @@ import { formatShortcutKey, hasModifier } from '../../lib/shortcuts';
 import { startShortcutListener } from '../../lib/shortcut-listener';
 import type {
   Settings,
+  BillingOptions,
   BillingSummary,
   ProviderConfig,
   ProviderType,
@@ -48,6 +49,9 @@ const settings = ref<Settings | null>(null);
 const billing = ref<BillingSummary | null>(null);
 const billingLoading = ref(false);
 const billingError = ref('');
+const billingOptions = ref<BillingOptions>({ providers: [], models: [] });
+const billingProviderId = ref('');
+const billingModel = ref('');
 const showKey = ref(false);
 const showToken = ref(false);
 const saved = ref(false);
@@ -184,17 +188,49 @@ async function refreshSettings() {
   normalizeConfigProviders();
 }
 
+async function loadBillingOptions() {
+  try {
+    const options = await api.billingOptions(billingProviderId.value || undefined);
+    billingOptions.value = options;
+    if (!billingProviderId.value && options.providers.length) {
+      billingProviderId.value = options.providers[0].id;
+    }
+    if (billingModel.value && !options.models.includes(billingModel.value)) {
+      billingModel.value = '';
+    }
+  } catch {
+    billingOptions.value = { providers: billingOptions.value.providers, models: [] };
+  }
+}
+
 async function loadBilling() {
   billingLoading.value = true;
   billingError.value = '';
   try {
-    billing.value = await api.billing();
+    billing.value = await api.billing(
+      billingProviderId.value || undefined,
+      billingModel.value || undefined,
+    );
   } catch (e) {
     billing.value = null;
     billingError.value = (e as Error).message;
   } finally {
     billingLoading.value = false;
   }
+}
+
+async function initBilling() {
+  await loadBillingOptions();
+  await loadBilling();
+}
+
+function onBillingProviderChange() {
+  billingModel.value = '';
+  void initBilling();
+}
+
+function onBillingModelChange() {
+  void loadBilling();
 }
 
 const backendVersion = ref('');
@@ -257,7 +293,7 @@ async function checkUpdate() {
 
 watch(active, (next) => {
   void refreshSettings().catch(() => undefined);
-  if (next === 'billing') void loadBilling();
+  if (next === 'billing') void initBilling();
   if (next === 'about') void loadAboutInfo();
 });
 
@@ -272,7 +308,7 @@ onMounted(async () => {
   } catch {
     // 后端刷新失败时保留本地缓存内容，页面仍可正常使用
   }
-  void loadBilling();
+  void initBilling();
   if (active.value === 'about') void loadAboutInfo();
 });
 
@@ -1230,6 +1266,47 @@ const shortcutLabels: Record<string, string> = {
         <template v-else-if="active === 'billing'">
           <section class="card billing-shell">
             <h2 class="billing-card-title">账单</h2>
+
+            <div class="billing-filters">
+              <label class="billing-filter">
+                <span>厂商</span>
+                <select
+                  v-model="billingProviderId"
+                  class="billing-select"
+                  :disabled="!billingOptions.providers.length"
+                  @change="onBillingProviderChange"
+                >
+                  <option v-if="!billingOptions.providers.length" value="">默认厂商</option>
+                  <option v-for="item in billingOptions.providers" :key="item.id" :value="item.id">
+                    {{ item.name }}{{ item.type === 'local' ? '（本地）' : '' }}
+                  </option>
+                </select>
+              </label>
+              <label
+                class="billing-filter"
+                v-tooltip="
+                  billingOptions.models.length
+                    ? '模型选项来自已记录的用量数据，用于按模型筛选账单'
+                    : '暂无模型用量记录，保持全部模型即可'
+                "
+              >
+                <span>模型</span>
+                <select
+                  v-model="billingModel"
+                  class="billing-select"
+                  :disabled="!billingOptions.models.length"
+                  @change="onBillingModelChange"
+                >
+                  <option value="">全部模型</option>
+                  <option v-for="item in billingOptions.models" :key="item" :value="item">
+                    {{ item }}
+                  </option>
+                </select>
+              </label>
+              <button type="button" class="ghost-btn billing-refresh" @click="initBilling">
+                刷新
+              </button>
+            </div>
 
             <div class="balance-card">
               <div class="balance-label">
@@ -2260,6 +2337,43 @@ label select:focus {
   color: var(--color-text);
   font-size: var(--fs-h2);
   font-weight: 600;
+}
+.billing-filters {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.billing-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 120px;
+  color: var(--color-muted);
+  font-size: var(--fs-small);
+}
+.billing-select {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--fs-small);
+}
+.billing-select:disabled {
+  opacity: 0.6;
+}
+.billing-refresh {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--fs-small);
 }
 .balance-card {
   display: flex;

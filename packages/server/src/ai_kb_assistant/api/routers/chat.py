@@ -1,5 +1,6 @@
 """聊天路由：模型清单、SSE 流式对话与停止生成。"""
 
+import base64
 import json
 import threading
 import urllib.error
@@ -13,7 +14,9 @@ from sqlmodel import Session as DBSession
 from sqlmodel import col, select
 
 from ...config import Settings, get_settings
+from ...core.documents import extract_document_text
 from ...core.llm import chat_endpoint
+from ...core.ocr import extract_text
 from ...core.settings import load_settings
 from ...db.models import Message, SessionModel, utcnow
 from ...db.session import engine, get_session
@@ -280,6 +283,55 @@ def _iter_upstream(
                 yield "", "", body.get("usage")
 
 
+def _format_attachments(
+    payload: ChatRequest,
+    providers: list | None = None,
+    config: Settings | None = None,
+) -> str:
+    """把上传的文本/图片附件转成模型可读文本：文本直接拼接，图片走 OCR 或视觉模型。"""
+    if not payload.attachments:
+        return ""
+    sections: list[str] = []
+    for item in payload.attachments:
+        name = (item.name or "未命名文件").strip()
+        if item.kind == "image":
+            recognized = ""
+            if item.content:
+                try:
+                    recognized = extract_text(item.content).strip()
+                except Exception:  # noqa: BLE001 - OCR 不可用时继续尝试视觉识别
+                    recognized = ""
+                if not recognized:
+                    try:
+                        from .tools import VISION_RECOGNIZE_SYSTEM, _vision_completion
+
+                        recognized = _vision_completion(
+                            item.content,
+                            VISION_RECOGNIZE_SYSTEM,
+                            "请详细识别这张图片的内容，包括主体、场景、可见文字、风格、色彩和构图。",
+                            "图片识别",
+                            providers or [],
+                            config,
+                        ).strip()
+                    except Exception:  # noqa: BLE001 - 视觉模型也不可用时保留占位说明
+                        recognized = ""
+            body = recognized or "（图片内容未能识别出文字）"
+        elif item.kind == "file":
+            body = ""
+            if item.content:
+                try:
+                    encoded = item.content.split(",", 1)[1] if "," in item.content else item.content
+                    raw = base64.b64decode(encoded)
+                    body = extract_document_text(name, raw)
+                except Exception as exc:  # noqa: BLE001 - 解析失败时给出原因让模型知晓
+                    body = f"（文件解析失败：{exc}）"
+            body = body or "（未能从该文件中提取到文字内容）"
+        else:
+            body = (item.content or "").strip() or "（文件内容为空或不支持读取）"
+        sections.append(f"【附件：{name}】\n{body[:60000]}")
+    return "\n\n".join(sections)
+
+
 @router.post("/completions")
 def chat_completions(
     payload: ChatRequest,
@@ -316,6 +368,10 @@ def chat_completions(
     db.add(session_row)
     db.commit()
 
+    attachment_text = _format_attachments(payload, providers, config)
+    user_content = (
+        f"{payload.content}\n\n{attachment_text}" if attachment_text else payload.content
+    )
     user_id = str(uuid.uuid4())
     assistant_id = str(uuid.uuid4())
     session_id = session_row.id
@@ -324,7 +380,7 @@ def chat_completions(
             id=user_id,
             session_id=session_id,
             role="user",
-            content=payload.content,
+            content=user_content,
             status="done",
         )
     )
@@ -359,7 +415,7 @@ def chat_completions(
                     "content": item.content,
                 }
             )
-    messages.append({"role": "user", "content": payload.content})
+    messages.append({"role": "user", "content": user_content})
 
     base_url = chosen.baseUrl.rstrip("/")
     api_key = chosen.apiKey or (config.official_api_key if chosen.type == "official" else "ollama")
@@ -382,7 +438,7 @@ def chat_completions(
             )
             + messages,
         }
-    provider_name = chosen.name
+    provider_id = chosen.id
     provider_type = chosen.type
 
     def event_stream() -> Iterator[str]:
@@ -432,7 +488,7 @@ def chat_completions(
             if provider_type == "official" and usage:
                 prompt = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
                 completion = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
-                record_usage(stream_db, provider_name, model, prompt, completion)
+                record_usage(stream_db, provider_id, model, prompt, completion)
         yield _sse({"type": "done", "usage": usage})
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
