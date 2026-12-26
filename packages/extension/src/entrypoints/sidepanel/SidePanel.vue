@@ -33,7 +33,7 @@ import {
   type CaptureResult,
   type PendingSelection,
 } from '../../lib/storage';
-import type { Message, StreamEvent, Session, ProviderType } from '@ai-kb-assistant/shared';
+import type { Message, StreamEvent, Session, ProviderType, Settings } from '@ai-kb-assistant/shared';
 
 const messages = ref<Message[]>([]);
 const input = ref('');
@@ -443,11 +443,26 @@ function onSessionDeleted(sessionId: string) {
   }
 }
 
+/** 按当前生效的模型配置同步模型名与所属提供商类型。 */
+function applyActiveSettings(settings: Settings) {
+  activeModel.value = settings.model.model || '';
+  const configs = settings.model.configs ?? [];
+  const matched =
+    configs.find(
+      (item) =>
+        item.model === settings.model.model &&
+        (item.reasoningLevel ?? '') === (settings.model.reasoningLevel ?? ''),
+    ) ?? configs.find((item) => item.model === settings.model.model);
+  const providers = settings.general.providers;
+  const provider =
+    providers.find((item) => item.id === matched?.providerId) ?? providers[0];
+  activeProvider.value = provider?.type;
+}
+
 watch(view, (next) => {
   if (next === 'chat') {
     void getSettings().then((settings) => {
-      activeModel.value = settings.model.model || '';
-      activeProvider.value = settings.general.providers[0]?.type;
+      applyActiveSettings(settings);
     });
   }
 });
@@ -455,8 +470,7 @@ watch(view, (next) => {
 onMounted(async () => {
   const settings = await getSettings();
   shortcutBindings = settings.shortcuts;
-  activeModel.value = settings.model.model || '';
-  activeProvider.value = settings.general.providers[0]?.type;
+  applyActiveSettings(settings);
   startShortcutListener(() => (view.value === 'settings' ? [] : shortcutBindings));
   deepThinking.value = false;
   webSearch.value = false;
@@ -482,8 +496,11 @@ onMounted(async () => {
     if (changes.pageTranslateRequest) {
       consumePageTranslateRequest(changes.pageTranslateRequest.newValue as number | undefined);
     }
-    const updated = changes.settings?.newValue as { shortcuts?: ShortcutBinding[] } | undefined;
-    if (updated?.shortcuts) shortcutBindings = updated.shortcuts;
+    const updated = changes.settings?.newValue as Settings | undefined;
+    if (updated) {
+      if (updated.shortcuts) shortcutBindings = updated.shortcuts;
+      applyActiveSettings(updated);
+    }
   });
 
   const stored = await getCaptureResult();
@@ -728,11 +745,12 @@ async function runBrowserTask() {
       pageUrl = snapshotResult.snapshot.url;
       if (token !== browserTaskToken) return;
       const settings = await getSettings();
+      applyActiveSettings(settings);
       const plan = await api.browserPlan({
         task: content,
         page: snapshotResult.snapshot,
-        model: settings.model.model,
-        provider: settings.general.providers[0]?.type,
+        model: settings.model.model || activeModel.value,
+        provider: activeProvider.value ?? settings.general.providers[0]?.type,
       });
       if (token !== browserTaskToken) return;
       steps = plan.steps ?? [];
@@ -880,6 +898,7 @@ async function send() {
     userMsg.sessionId = sessionId;
     aiMsg.sessionId = sessionId;
     const settings = await getSettings();
+    applyActiveSettings(settings);
     const attachmentPayload = sentAttachments.map((item) => ({
       name: item.name,
       kind: item.isImage
@@ -905,7 +924,7 @@ async function send() {
         content,
         deepThinking: deepThinking.value,
         webSearch: webSearch.value,
-        model: activeModel.value || settings.model.model,
+        model: settings.model.model || activeModel.value,
         provider: activeProvider.value ?? settings.general.providers[0]?.type,
         attachments: attachmentPayload,
       },

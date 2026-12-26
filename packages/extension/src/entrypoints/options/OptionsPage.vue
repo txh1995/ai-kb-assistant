@@ -468,6 +468,19 @@ function modelsForProvider(providerId: string): string[] {
   );
 }
 
+/** 立即保存当前设置（模型/提供商/推理/上下文等选择变更后自动调用）。 */
+async function persistCurrentSettings() {
+  if (!settings.value) return;
+  saveError.value = '';
+  try {
+    await saveSettings(settings.value);
+    saved.value = true;
+    setTimeout(() => (saved.value = false), 1500);
+  } catch (e) {
+    saveError.value = (e as Error).message;
+  }
+}
+
 async function pickConfigProvider(config: ModelConfig, provider: ProviderConfig) {
   config.providerId = provider.id;
   openModelSelect.value = null;
@@ -480,6 +493,7 @@ async function pickConfigProvider(config: ModelConfig, provider: ProviderConfig)
     syncModelContextLimit(config);
   }
   activateModelConfig(config);
+  await persistCurrentSettings();
 }
 
 async function startCustomModel(config: ModelConfig) {
@@ -577,6 +591,11 @@ function setContextSize(config: ModelConfig, size: number) {
   activateModelConfig(config);
 }
 
+async function chooseContextTier(config: ModelConfig, tier: number) {
+  setContextSize(config, tier);
+  await persistCurrentSettings();
+}
+
 function setContextStep(config: ModelConfig, event: Event) {
   const index = Number((event.target as HTMLInputElement).value);
   setContextSize(config, contextSteps(config)[index] ?? CONTEXT_300K);
@@ -598,8 +617,10 @@ function formatContextSize(size: number | undefined): string {
 function activateModelConfig(config: ModelConfig) {
   if (!settings.value) return;
   selectedModelConfigId.value = config.id;
-  if (config.model) settings.value.model.model = config.model;
-  if (config.reasoningLevel) settings.value.model.reasoningLevel = config.reasoningLevel;
+  if (config.model) {
+    settings.value.model.model = config.model;
+    settings.value.model.reasoningLevel = config.reasoningLevel || '';
+  }
 }
 
 /** 新增一整块空白的模型配置表单，由用户自行选择提供商、模型与推理档位 */
@@ -629,6 +650,7 @@ function removeModelConfig() {
   configs.splice(index, 1);
   const next = configs[Math.min(index, configs.length - 1)];
   if (next) activateModelConfig(next);
+  void persistCurrentSettings();
 }
 
 function isModelSelectOpen(config: ModelConfig, field: ModelField): boolean {
@@ -651,6 +673,7 @@ function pickModelOption(config: ModelConfig, field: 'model' | 'reasoningLevel',
   openModelSelect.value = null;
   cancelCustomModel();
   activateModelConfig(config);
+  void persistCurrentSettings();
 }
 
 function handleDocumentClick(event: MouseEvent) {
@@ -1228,6 +1251,7 @@ const shortcutLabels: Record<string, string> = {
                     :value="contextStepIndex(config)"
                     :aria-label="`上下文大小：${formatContextSize(config.contextSize)}`"
                     @input="setContextStep(config, $event)"
+                    @change="void persistCurrentSettings()"
                   />
                   <div class="context-scale">
                     <button
@@ -1236,7 +1260,7 @@ const shortcutLabels: Record<string, string> = {
                       type="button"
                       class="context-tick"
                       :class="{ active: (config.contextSize ?? 0) === tier }"
-                      @click="setContextSize(config, tier)"
+                      @click="void chooseContextTier(config, tier)"
                     >
                       <span class="context-tick-mark" />
                       <span class="context-tick-label">{{ formatContextSize(tier) }}</span>
