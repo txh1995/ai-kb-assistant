@@ -41,6 +41,7 @@ const props = defineProps<{
     | 'wand'
     | 'file'
     | 'edit'
+    | 'refresh'
     | 'close';
   size?: number;
 }>();
@@ -71,6 +72,7 @@ const paths: Record<string, string> = {
   stop: 'M6 6h12v12H6z',
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
   back: 'M15 18l-6-6 6-6',
+  refresh: 'M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5',
   plus: 'M12 5v14M5 12h14',
   model: 'M12 2.5 21 7.3v9.4L12 21.5 3 16.7V7.3l9-4.8zM3 7.3l9 4.8 9-4.8M12 12.1v9.4',
   ai: 'M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3zM18.5 15l.8 1.7L21 17.5l-1.7.8-.8 1.7-.8-1.7-1.7-.8 1.7-.8.8-1.7z',

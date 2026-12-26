@@ -51,7 +51,6 @@ const billingLoading = ref(false);
 const billingError = ref('');
 const billingOptions = ref<BillingOptions>({ providers: [], models: [] });
 const billingProviderId = ref('');
-const billingModel = ref('');
 const showKey = ref(false);
 const showToken = ref(false);
 const saved = ref(false);
@@ -195,9 +194,6 @@ async function loadBillingOptions() {
     if (!billingProviderId.value && options.providers.length) {
       billingProviderId.value = options.providers[0].id;
     }
-    if (billingModel.value && !options.models.includes(billingModel.value)) {
-      billingModel.value = '';
-    }
   } catch {
     billingOptions.value = { providers: billingOptions.value.providers, models: [] };
   }
@@ -207,10 +203,7 @@ async function loadBilling() {
   billingLoading.value = true;
   billingError.value = '';
   try {
-    billing.value = await api.billing(
-      billingProviderId.value || undefined,
-      billingModel.value || undefined,
-    );
+    billing.value = await api.billing(billingProviderId.value || undefined);
   } catch (e) {
     billing.value = null;
     billingError.value = (e as Error).message;
@@ -225,12 +218,7 @@ async function initBilling() {
 }
 
 function onBillingProviderChange() {
-  billingModel.value = '';
   void initBilling();
-}
-
-function onBillingModelChange() {
-  void loadBilling();
 }
 
 const backendVersion = ref('');
@@ -1282,29 +1270,14 @@ const shortcutLabels: Record<string, string> = {
                   </option>
                 </select>
               </label>
-              <label
-                class="billing-filter"
-                v-tooltip="
-                  billingOptions.models.length
-                    ? '模型选项来自已记录的用量数据，用于按模型筛选账单'
-                    : '暂无模型用量记录，保持全部模型即可'
-                "
+              <button
+                type="button"
+                class="billing-refresh"
+                v-tooltip="'刷新'"
+                aria-label="刷新账单"
+                @click="initBilling"
               >
-                <span>模型</span>
-                <select
-                  v-model="billingModel"
-                  class="billing-select"
-                  :disabled="!billingOptions.models.length"
-                  @change="onBillingModelChange"
-                >
-                  <option value="">全部模型</option>
-                  <option v-for="item in billingOptions.models" :key="item" :value="item">
-                    {{ item }}
-                  </option>
-                </select>
-              </label>
-              <button type="button" class="ghost-btn billing-refresh" @click="initBilling">
-                刷新
+                <AppIcon name="refresh" :size="14" />
               </button>
             </div>
 
@@ -2367,13 +2340,21 @@ label select:focus {
   opacity: 0.6;
 }
 .billing-refresh {
+  width: 30px;
   height: 30px;
-  padding: 0 12px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: 1px solid var(--color-border);
   border-radius: 8px;
   background: var(--color-surface);
   color: var(--color-text);
   font-size: var(--fs-small);
+}
+.billing-refresh:hover {
+  color: var(--color-primary);
+  border-color: var(--color-primary);
 }
 .balance-card {
   display: flex;

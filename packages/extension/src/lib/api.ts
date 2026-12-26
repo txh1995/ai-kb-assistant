@@ -146,15 +146,12 @@ export const api = {
     });
   },
 
-  billing: (providerId?: string, model?: string) => {
-    const q = new URLSearchParams();
-    if (providerId) q.set('providerId', providerId);
-    if (model) q.set('model', model);
-    const qs = q.toString();
+  billing: (providerId?: string) => {
+    const qs = providerId ? `?providerId=${encodeURIComponent(providerId)}` : '';
     return callBackground<BillingSummary>({
       kind: 'api',
       method: 'GET',
-      path: `/billing/summary${qs ? `?${qs}` : ''}`,
+      path: `/billing/summary${qs}`,
     });
   },
 
