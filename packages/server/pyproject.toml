@@ -1,6 +1,6 @@
 [project]
 name = "ai-kb-assistant"
-version = "0.1.0"
+version = "1.3.0"
 description = "Local FastAPI server for AI Assistant"
 readme = "README.md"
 authors = [

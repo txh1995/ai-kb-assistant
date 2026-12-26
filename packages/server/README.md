@@ -19,6 +19,10 @@ tests/                  # 后端测试
 
 ## 启动
 
+- Windows：双击仓库根目录 `scripts/start-server.bat`，脚本会自动检查 uv 与 Python 依赖，缺失时自动安装后启动后端。
+- macOS / Linux：执行 `bash scripts/start-server.sh`，同样会自动检查并安装缺失依赖。
+- 手动启动：
+
 ```bash
 uv sync
 cp .env.example .env

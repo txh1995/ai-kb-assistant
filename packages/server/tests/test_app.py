@@ -67,7 +67,7 @@ PASSPHRASE = "test-token"
 class AppTestCase(unittest.TestCase):
     def test_app_metadata(self) -> None:
         self.assertEqual(app.title, "AI Assistant")
-        self.assertEqual(app.version, "1.2.0")
+        self.assertEqual(app.version, "1.3.0")
 
 
 class ProviderSwitchTestCase(unittest.TestCase):

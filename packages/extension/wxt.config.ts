@@ -1,6 +1,10 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { defineConfig } from 'wxt';
 import vue from '@vitejs/plugin-vue';
+
+const packageJson = JSON.parse(
+  readFileSync(new URL('./package.json', import.meta.url), 'utf-8'),
+) as { version: string };
 
 // 文档规格：Manifest V3；权限精确声明，本地后端只绑 127.0.0.1。
 // 官方 API 一律由本地后端代理，扩展不直连公网、不暴露密钥。
@@ -31,7 +35,7 @@ export default defineConfig({
     name: 'AI Assistant',
     description:
       '侧边栏 AI 助手：网页总结、截图取字/翻译、浏览器操控（支持本地模型与官方 API 双模式）',
-    version: '1.2.0',
+    version: packageJson.version,
     permissions: [
       'sidePanel',
       'activeTab',

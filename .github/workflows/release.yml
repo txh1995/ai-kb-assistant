@@ -1,0 +1,85 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Check version matches tag
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            MANIFEST_VERSION=$(node -p "require('./packages/extension/package.json').version")
+            SERVER_VERSION=$(grep -oP 'version="\K[^"]+' packages/server/src/ai_kb_assistant/api/app.py | head -n1)
+            PYPROJECT_VERSION=$(grep -oP '^version = "\K[^"]+' packages/server/pyproject.toml | head -n1)
+            echo "tag=$VERSION extension=$MANIFEST_VERSION server=$SERVER_VERSION pyproject=$PYPROJECT_VERSION"
+            if [[ "$VERSION" != "$MANIFEST_VERSION" || "$VERSION" != "$SERVER_VERSION" || "$VERSION" != "$PYPROJECT_VERSION" ]]; then
+              echo "::error::版本号不一致：tag=$VERSION extension=$MANIFEST_VERSION server=$SERVER_VERSION pyproject=$PYPROJECT_VERSION"
+              exit 1
+            fi
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint and typecheck
+        run: |
+          pnpm lint
+          pnpm typecheck
+          pnpm test:extension
+
+      - name: Server tests
+        working-directory: packages/server
+        run: |
+          uv sync
+          uv run python -m unittest discover -s tests
+
+      - name: Build Chrome extension zip
+        run: pnpm --filter @ai-kb-assistant/extension zip -- -b chrome
+
+      - name: Package server source
+        shell: bash
+        run: |
+          mkdir -p release/server
+          cp -r packages/server/src release/server/
+          mkdir -p release/server/packages/server
+          mv release/server/src release/server/packages/server/
+          cp packages/server/pyproject.toml packages/server/uv.lock packages/server/README.md packages/server/.env.example release/server/packages/server/
+          mkdir -p release/server/scripts
+          cp -r scripts/. release/server/scripts/
+          if [ -f .python-version ]; then cp .python-version release/server/.python-version; fi
+          cp packages/server/README.md release/server/README.md
+          mkdir -p release/server/data
+          touch release/server/data/.gitkeep
+          cd release/server
+          zip -r "../../ai-kb-assistant-server-${GITHUB_REF_NAME#v}.zip" . -x "*.pyc" -x "*__pycache__*"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            packages/extension/.output/*.zip
+            ai-kb-assistant-server-*.zip
+          generate_release_notes: true
+          draft: false
+          prerelease: false
