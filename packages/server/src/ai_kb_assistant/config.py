@@ -44,6 +44,16 @@ class Settings(BaseSettings):
         validation_alias="OFFICIAL_IMAGE_MODEL",
         description="图像重绘模型名（支持 /images/edits 的 OpenAI 兼容模型），未配置时走本地工具链",
     )
+    token_price_input: float | None = Field(
+        default=None,
+        validation_alias=AliasChoices("TOKEN_PRICE_INPUT_PER_1M", "token_price_input"),
+        description="每百万输入 token 价格（人民币），用于账单金额估算",
+    )
+    token_price_output: float | None = Field(
+        default=None,
+        validation_alias=AliasChoices("TOKEN_PRICE_OUTPUT_PER_1M", "token_price_output"),
+        description="每百万输出 token 价格（人民币），用于账单金额估算",
+    )
     api_token: str = "change-me"
     database_url: str = DEFAULT_DATABASE_URL
 

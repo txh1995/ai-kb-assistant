@@ -960,6 +960,39 @@ class SessionAndChatTestCase(unittest.TestCase):
         )
         self.assertEqual(plain_payload, {"model": "deepseek-chat"})
 
+        high_payload: dict[str, object] = {"model": "o3-mini"}
+        chat_router._apply_deep_thinking(
+            high_payload,
+            "https://api.openai.com/v1",
+            "official",
+            "o3-mini",
+            False,
+            True,
+            "高",
+        )
+        self.assertEqual(high_payload["reasoning_effort"], "high")
+
+    def test_estimate_amount_uses_configured_prices(self) -> None:
+        config = ServerSettings(
+            api_token=PASSPHRASE,
+            token_price_input=2.0,
+            token_price_output=8.0,
+        )
+        self.assertEqual(chat_router._estimate_amount(config, 500_000, 250_000), 3.0)
+        self.assertEqual(
+            chat_router._estimate_amount(ServerSettings(api_token=PASSPHRASE), 100, 100),
+            0.0,
+        )
+
+    def test_trim_history_respects_context_size(self) -> None:
+        messages = [
+            {"role": "user", "content": "a" * 1000},
+            {"role": "assistant", "content": "b" * 1000},
+            {"role": "user", "content": "c" * 1000},
+        ]
+        trimmed = chat_router._trim_history(messages, 1000)
+        self.assertEqual([item["content"][0] for item in trimmed], ["b", "c"])
+
 
 class WebSearchParseTestCase(unittest.TestCase):
     def test_parse_bing_results(self) -> None:
@@ -1540,6 +1573,18 @@ class BillingFilterTestCase(unittest.TestCase):
         )
         self.assertFalse(summary.available)
         self.assertEqual(summary.providerId, "p-local")
+
+    def test_summary_keeps_usage_stats_when_balance_api_unavailable(self) -> None:
+        with patch.object(billing_router, "_fetch_balance", side_effect=OSError("not supported")):
+            summary = billing_router.billing_summary(
+                provider_id="p-official",
+                model=None,
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertTrue(summary.available)
+        self.assertFalse(summary.balanceAvailable)
+        self.assertEqual(summary.monthTokens, 45)
 
 
 if __name__ == "__main__":

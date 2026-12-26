@@ -21,6 +21,7 @@ class BillingSummary(BaseModel):
     todayAmount: float = 0.0
     monthAmount: float = 0.0
     available: bool = False
+    balanceAvailable: bool = False
     providerId: str | None = None
     providerName: str | None = None
     model: str | None = None

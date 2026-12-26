@@ -68,6 +68,8 @@ export interface BillingSummary {
   monthAmount: number;
   /** 本地模式无计费数据。 */
   available: boolean;
+  /** 该厂商是否成功查询到账户余额。 */
+  balanceAvailable?: boolean;
   providerId?: string | null;
   providerName?: string | null;
   model?: string | null;

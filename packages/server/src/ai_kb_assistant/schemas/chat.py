@@ -19,6 +19,8 @@ class ChatRequest(BaseModel):
     web_search: bool = False
     model: str | None = None
     provider: Literal["local", "official"] | None = None
+    reasoning_level: str | None = None
+    context_size: int | None = Field(default=None, ge=512)
     attachments: list[ChatAttachment] = Field(default_factory=list)
 
 

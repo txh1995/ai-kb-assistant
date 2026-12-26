@@ -223,6 +223,8 @@ export default defineBackground(() => {
         web_search: req.webSearch,
         model: req.model,
         provider: req.provider,
+        reasoning_level: req.reasoningLevel,
+        context_size: req.contextSize,
         attachments: req.attachments,
       },
     });
@@ -490,22 +492,45 @@ export default defineBackground(() => {
             offset = end;
           }
           let translated = 0;
+          let failed = 0;
+          let lastError = '';
           for (const chunk of chunks) {
             if (pageTranslateAbort) break;
-            const result = (await request(
-              'POST',
-              '/tools/translate-blocks',
-              { blocks: chunk.blocks },
-              120000,
-            )) as { blocks: string[] };
-            await browser.tabs.sendMessage(tab.id, {
-              type: 'page-translate-apply',
-              translations: result.blocks,
-              offset: chunk.offset,
-            });
-            translated += result.blocks.length;
+            try {
+              const result = (await request(
+                'POST',
+                '/tools/translate-blocks',
+                { blocks: chunk.blocks },
+                120000,
+              )) as { blocks: string[] };
+              await browser.tabs.sendMessage(tab.id, {
+                type: 'page-translate-apply',
+                translations: result.blocks,
+                offset: chunk.offset,
+              });
+              translated += result.blocks.length;
+            } catch (e) {
+              failed += 1;
+              const apiError: ApiError =
+                e instanceof HttpError
+                  ? e.apiError
+                  : ((e as { apiError?: ApiError }).apiError ?? {
+                      code: 'TRANSLATE_UNAVAILABLE',
+                      message: (e as Error).message,
+                    });
+              lastError = localizeApiError(apiError);
+            }
           }
-          return { ok: true, data: { count: translated } };
+          if (translated === 0 && failed > 0) {
+            return {
+              ok: false,
+              error: {
+                code: 'TRANSLATE_UNAVAILABLE',
+                message: lastError || '整页翻译失败，请稍后重试',
+              },
+            };
+          }
+          return { ok: true, data: { count: translated, failed } };
         } catch (e) {
           const apiError: ApiError =
             e instanceof HttpError

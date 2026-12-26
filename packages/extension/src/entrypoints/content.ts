@@ -123,7 +123,7 @@ const NUMBER_ONLY_PATTERN = /^[\d\s.,:%+\-()/\\]+$/;
 
 /** 判断段落是否需要翻译：跳过纯数字/链接/邮箱、已是中文为主或非正文区域。 */
 function shouldTranslateText(el: HTMLElement, text: string): boolean {
-  if (text.length < 2 || text.length > 1500) return false;
+  if (text.length < 2 || text.length > 12000) return false;
   if (el.closest(TRANSLATE_SKIP_CONTAINER_SELECTOR)) return false;
   if (URL_ONLY_PATTERN.test(text) || EMAIL_ONLY_PATTERN.test(text)) return false;
   if (NUMBER_ONLY_PATTERN.test(text)) return false;

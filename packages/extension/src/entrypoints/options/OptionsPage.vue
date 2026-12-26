@@ -1310,13 +1310,20 @@ const shortcutLabels: Record<string, string> = {
                 <AppIcon name="bill" :size="13" />
                 <span>当前余额</span>
               </div>
-              <strong>{{ billing?.available ? `¥ ${billing.balance.toFixed(2)}` : '—' }}</strong>
+              <strong>{{
+                billing?.available && billing.balanceAvailable
+                  ? `¥ ${billing.balance.toFixed(2)}`
+                  : '—'
+              }}</strong>
               <small v-if="billingLoading" class="loading-inline" role="status" aria-live="polite">
                 <span class="loading-spinner small" aria-hidden="true" />
                 <span>加载中…</span>
               </small>
               <small v-else-if="!billing?.available">
                 {{ billingError || '本地模式无计费数据；切换官方 API 后显示' }}
+              </small>
+              <small v-else-if="!billing.balanceAvailable">
+                该厂商未提供余额查询接口，下方展示本地记录的用量统计
               </small>
             </div>
 

@@ -444,6 +444,11 @@ export interface components {
              * @default false
              */
             available: boolean;
+            /**
+             * Balanceavailable
+             * @default false
+             */
+            balanceAvailable: boolean;
             /** Providerid */
             providerId?: string | null;
             /** Providername */
@@ -580,6 +585,10 @@ export interface components {
             model?: string | null;
             /** Provider */
             provider?: ("local" | "official") | null;
+            /** Reasoning Level */
+            reasoning_level?: string | null;
+            /** Context Size */
+            context_size?: number | null;
             /** Attachments */
             attachments?: components["schemas"]["ChatAttachment"][];
         };

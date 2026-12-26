@@ -138,13 +138,8 @@ def billing_summary(
         balance = _fetch_balance(provider.baseUrl, api_key)
     except (OSError, ValueError, TypeError):
         balance = None
-    if balance is None:
-        return BillingSummary(
-            available=False,
-            providerId=provider.id,
-            providerName=provider_name,
-            model=selected_model,
-        )
+    balance_available = balance is not None
+    balance_value = float(balance or 0.0)
 
     keys = _provider_keys(provider)
     records = [
@@ -170,12 +165,13 @@ def billing_summary(
             today_amount += row.amount
 
     return BillingSummary(
-        balance=balance,
+        balance=balance_value,
         monthTokens=month_tokens,
         todayTokens=today_tokens,
         todayAmount=round(today_amount, 2),
         monthAmount=round(month_amount, 2),
         available=True,
+        balanceAvailable=balance_available,
         providerId=provider.id,
         providerName=provider_name,
         model=selected_model,

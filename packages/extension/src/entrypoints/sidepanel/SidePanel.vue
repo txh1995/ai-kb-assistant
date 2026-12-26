@@ -312,15 +312,16 @@ async function translatePage() {
   captureMode.value = 'translate';
   setCaptureProcessing(true);
   try {
-    const result = await callBackground<{ count: number }>(
+    const result = await callBackground<{ count: number; failed?: number }>(
       { kind: 'translatePageInline' },
       120000,
     );
     if (token !== translatePageToken) return;
+    const failedText = result.failed ? `，另有 ${result.failed} 批翻译失败` : '';
     captureResult.value = {
       mode: 'translate',
       origin: 'page',
-      text: `已在页面中插入 ${result.count} 段译文，可点击右下角按钮或按 Esc 关闭整页译文`,
+      text: `已在页面中插入 ${result.count} 段译文${failedText}，可点击右下角按钮或按 Esc 关闭整页译文`,
       updatedAt: Date.now(),
     };
   } catch (e) {
@@ -899,6 +900,12 @@ async function send() {
     aiMsg.sessionId = sessionId;
     const settings = await getSettings();
     applyActiveSettings(settings);
+    const activeConfig =
+      settings.model.configs.find(
+        (item) =>
+          item.model === settings.model.model &&
+          (item.reasoningLevel ?? '') === (settings.model.reasoningLevel ?? ''),
+      ) ?? settings.model.configs.find((item) => item.model === settings.model.model);
     const attachmentPayload = sentAttachments.map((item) => ({
       name: item.name,
       kind: item.isImage
@@ -926,6 +933,8 @@ async function send() {
         webSearch: webSearch.value,
         model: settings.model.model || activeModel.value,
         provider: activeProvider.value ?? settings.general.providers[0]?.type,
+        reasoningLevel: settings.model.reasoningLevel || activeConfig?.reasoningLevel || '',
+        contextSize: activeConfig?.contextSize,
         attachments: attachmentPayload,
       },
       (event: StreamEvent) => {

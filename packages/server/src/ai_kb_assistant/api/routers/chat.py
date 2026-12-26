@@ -262,6 +262,11 @@ def _iter_upstream(
                 body = json.loads(data)
             except ValueError:
                 continue
+            if body.get("type") == "message_start":
+                usage = (body.get("message") or {}).get("usage")
+                if usage:
+                    yield "", "", usage
+                continue
             if anthropic:
                 delta = body.get("delta") or {}
                 if body.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
@@ -334,6 +339,31 @@ def _format_attachments(
     return "\n\n".join(sections)
 
 
+def _reasoning_level_active(level: str | None) -> bool:
+    return bool(level) and level not in ("关闭", "标准推理")
+
+
+def _trim_history(
+    messages: list[dict[str, str]],
+    context_size: int | None,
+) -> list[dict[str, str]]:
+    """按上下文大小设置裁剪历史消息，优先保留最近对话。"""
+    if not context_size or context_size <= 0:
+        return messages
+    # 粗略按 1 token ≈ 2 字符估算预算，避免超出模型上下文窗口
+    budget_chars = max(2048, int(context_size * 2))
+    kept: list[dict[str, str]] = []
+    used = 0
+    for item in reversed(messages):
+        size = len(str(item.get("content") or ""))
+        if kept and used + size > budget_chars:
+            break
+        kept.append(item)
+        used += size
+    kept.reverse()
+    return kept
+
+
 def _apply_deep_thinking(
     upstream: dict[str, Any],
     base_url: str,
@@ -341,31 +371,36 @@ def _apply_deep_thinking(
     model: str,
     anthropic: bool,
     enabled: bool,
+    level: str = "",
 ) -> None:
-    """按厂商/模型能力附加推理参数；不支持的模型仍通过系统提示引导深入思考。"""
+    """按厂商/模型能力与推理档位附加推理参数；不支持的模型仍通过系统提示引导深入思考。"""
     if not enabled:
         return
     lowered_model = model.lower()
     lowered_base = base_url.lower()
+    effort_map = {"低": "low", "中": "medium", "高": "high", "最高": "high"}
+    budget_map = {"低": 1024, "中": 2048, "高": 4096, "最高": 8192}
+    effort = effort_map.get(level, "medium")
+    budget = budget_map.get(level, 2048)
     if anthropic:
         if re.search(r"claude-(?:3[.-]7|4|sonnet-4|opus-4)", lowered_model):
-            upstream["max_tokens"] = max(int(upstream.get("max_tokens") or 4096), 6144)
-            upstream["thinking"] = {"type": "enabled", "budget_tokens": 2048}
+            upstream["max_tokens"] = max(int(upstream.get("max_tokens") or 4096), budget + 4096)
+            upstream["thinking"] = {"type": "enabled", "budget_tokens": budget}
         return
     if provider_type == "local" or "11434" in lowered_base or "ollama" in lowered_base:
         if re.search(r"r1|reason|think|qwen3|qwq|deepseek-v3", lowered_model):
             upstream["think"] = True
         return
     if "openrouter" in lowered_base:
-        upstream["reasoning"] = {"effort": "medium"}
+        upstream["reasoning"] = {"effort": effort}
         return
     if "api.openai.com" in lowered_base:
         if re.search(r"(?:^|[/_-])(?:o1|o3|o4|gpt-5)", lowered_model):
-            upstream["reasoning_effort"] = "medium"
+            upstream["reasoning_effort"] = effort
         return
     if "api.x.ai" in lowered_base:
         if re.search(r"grok-(?:3|4)", lowered_model):
-            upstream["reasoning_effort"] = "high"
+            upstream["reasoning_effort"] = "low" if level == "低" else "high"
         return
     if "dashscope" in lowered_base or "aliyuncs.com" in lowered_base:
         if "qwen3" in lowered_model or "thinking" in lowered_model:
@@ -376,6 +411,32 @@ def _apply_deep_thinking(
             upstream["thinking"] = {"type": "enabled"}
         return
     # deepseek 等厂商：推理模型本身就会输出思考过程，普通模型依靠系统提示引导
+
+
+def _estimate_amount(config: Settings, prompt: int, completion: int) -> float:
+    input_price = float(config.token_price_input or 0)
+    output_price = float(config.token_price_output or 0)
+    if input_price <= 0 and output_price <= 0:
+        return 0.0
+    return round(
+        prompt / 1_000_000 * input_price + completion / 1_000_000 * output_price,
+        6,
+    )
+
+
+_STREAM_USAGE_HOSTS = (
+    "api.openai.com",
+    "api.deepseek.com",
+    "dashscope.aliyuncs.com",
+    "api.moonshot.cn",
+    "openrouter.ai",
+    "api.x.ai",
+    "open.bigmodel.cn",
+    "ark.cn-beijing.volces.com",
+    "api.minimax.cn",
+    "api.hunyuan.cloud.tencent.com",
+    "api.mistral.ai",
+)
 
 
 @router.post("/completions")
@@ -447,7 +508,10 @@ def chat_completions(
         .where(Message.session_id == session_id)
         .order_by(col(Message.created_at).asc())
     ).all()
-    system_parts = ["请进行深入思考后作答。"] if payload.deep_thinking else []
+    reasoning_active = bool(payload.deep_thinking) or _reasoning_level_active(
+        payload.reasoning_level
+    )
+    system_parts = ["请进行深入思考后作答。"] if reasoning_active else []
     search_context = ""
     if payload.web_search:
         try:
@@ -476,6 +540,7 @@ def chat_completions(
                     "content": item.content,
                 }
             )
+    messages = _trim_history(messages, payload.context_size)
     messages.append({"role": "user", "content": user_content + search_context})
 
     base_url = chosen.baseUrl.rstrip("/")
@@ -499,13 +564,16 @@ def chat_completions(
             )
             + messages,
         }
+        if chosen.type == "official" and any(host in base_url.lower() for host in _STREAM_USAGE_HOSTS):
+            upstream["stream_options"] = {"include_usage": True}
     _apply_deep_thinking(
         upstream,
         base_url,
         chosen.type,
         model,
         anthropic,
-        bool(payload.deep_thinking),
+        reasoning_active,
+        payload.reasoning_level or "",
     )
     provider_id = chosen.id
     provider_type = chosen.type
@@ -534,7 +602,10 @@ def chat_completions(
                     reasoning += thought
                     yield _sse({"type": "reasoning", "text": thought})
                 if chunk_usage:
-                    usage = chunk_usage
+                    usage = {
+                        **(usage or {}),
+                        **{key: value for key, value in chunk_usage.items() if value is not None},
+                    }
         except (urllib.error.URLError, OSError, ValueError, RuntimeError) as exc:
             result_status = "error"
             error_message = str(exc)
@@ -557,7 +628,14 @@ def chat_completions(
             if provider_type == "official" and usage:
                 prompt = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
                 completion = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
-                record_usage(stream_db, provider_id, model, prompt, completion)
+                record_usage(
+                    stream_db,
+                    provider_id,
+                    model,
+                    prompt,
+                    completion,
+                    amount=_estimate_amount(config, prompt, completion),
+                )
         yield _sse({"type": "done", "usage": usage})
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

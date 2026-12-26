@@ -26,6 +26,8 @@ export type RuntimeRequest =
       webSearch?: boolean;
       model?: string;
       provider?: 'local' | 'official';
+      reasoningLevel?: string;
+      contextSize?: number;
       attachments?: { name: string; kind: 'text' | 'image' | 'file'; content: string }[];
     }
   | { kind: 'stop'; sessionId: string }
