@@ -54,6 +54,10 @@ class ImageEnhanceRequest(BaseModel):
     prompt: str | None = Field(default=None, description="可选自定义提示词")
     model: str | None = Field(default=None, description="可选图片修复模型")
     filename: str | None = Field(default=None, description="原图文件名，用于生成下载文件名")
+    referrer: str | None = Field(
+        default=None, description="图片所在页面地址，后端抓取防盗链图片时作为 Referer"
+    )
+    includeImage: bool = Field(default=True, description="响应是否内联 base64 图片")
 
 
 class ImageEnhanceResponse(BaseModel):
@@ -65,3 +69,4 @@ class ImageEnhanceResponse(BaseModel):
     height: int = 0
     method: str = "local-lanczos"
     warning: str | None = None
+    downloadUrl: str | None = None

@@ -67,3 +67,4 @@ def latest_release() -> dict[str, str | None]:
 
 for module in (chat, sessions, settings, tools, billing, browser):
     app.include_router(module.router)
+app.include_router(tools.file_router)

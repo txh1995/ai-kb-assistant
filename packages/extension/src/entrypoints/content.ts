@@ -1003,21 +1003,38 @@ function filenameFromImageUrl(imageUrl: string): string | undefined {
   }
 }
 
-/** 把 blob: / 扩展内地址转成后端可直接读取的 data URL，避免本地服务无法访问页面内存地址。 */
-async function normalizeImageUrl(imageUrl: string): Promise<string> {
-  if (!imageUrl || imageUrl.startsWith('data:') || /^https?:\/\//i.test(imageUrl)) return imageUrl;
+const MAX_PAGE_FETCH_BYTES = 18 * 1024 * 1024;
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('图片读取失败'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * 在页面上下文解析图片：优先用带登录态（Cookie）的 fetch 转 data URL，
+ * 跨域或失败时退回原始地址并附带页面地址作为 Referer 交给后端抓取。
+ */
+async function resolveImageSource(imageUrl: string): Promise<{
+  imageUrl: string;
+  referrer: string;
+}> {
+  const referrer = location.href;
+  if (!imageUrl || imageUrl.startsWith('data:')) return { imageUrl, referrer };
   try {
-    const response = await fetch(imageUrl);
-    if (!response.ok) return imageUrl;
+    const response = await fetch(imageUrl, { credentials: 'include' });
+    if (!response.ok) return { imageUrl, referrer };
     const blob = await response.blob();
-    return await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(new Error('图片读取失败'));
-      reader.readAsDataURL(blob);
-    });
+    if (!blob.size || blob.size > MAX_PAGE_FETCH_BYTES) return { imageUrl, referrer };
+    if (blob.type && !blob.type.toLowerCase().startsWith('image/') && !imageUrl.startsWith('blob:')) {
+      return { imageUrl, referrer };
+    }
+    return { imageUrl: await blobToDataUrl(blob), referrer };
   } catch {
-    return imageUrl;
+    return { imageUrl, referrer };
   }
 }
 
@@ -1025,7 +1042,7 @@ async function normalizeImageUrl(imageUrl: string): Promise<string> {
 async function startImageEnhance(imageUrl: string, anchor: PopupAnchor | null): Promise<void> {
   if (!imageUrl) return;
   const filename = filenameFromImageUrl(imageUrl);
-  const sourceUrl = await normalizeImageUrl(imageUrl);
+  const source = await resolveImageSource(imageUrl);
   let cancelled = false;
   showPagePopup({
     title: '图片高清修复',
@@ -1040,8 +1057,9 @@ async function startImageEnhance(imageUrl: string, anchor: PopupAnchor | null): 
   try {
     const response = (await browser.runtime.sendMessage({
       kind: 'imageEnhanceRequest',
-      imageUrl: sourceUrl,
+      imageUrl: source.imageUrl,
       filename,
+      referrer: source.referrer,
     })) as {
       ok?: boolean;
       data?: { filename?: string; warning?: string };

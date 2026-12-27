@@ -4,6 +4,7 @@ import base64
 import json
 import mimetypes
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -12,12 +13,13 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Response, status
 from sqlmodel import Session as DBSession
 
 from ...config import Settings as AppSettings
 from ...config import get_settings
 from ...core.image_tools import (
+    DEFAULT_SCALE,
     enhance_image,
     finalize_generated_image,
     inspect_image,
@@ -48,6 +50,62 @@ from ..deps import verify_api_token
 from ..errors import api_error
 
 router = APIRouter(prefix="/tools", tags=["tools"], dependencies=[Depends(verify_api_token)])
+# 下载端点由随机一次性 key 保护，供扩展 downloads API 直接按 URL 下载（无需自定义请求头）
+file_router = APIRouter(prefix="/tools", tags=["tools"])
+
+_ENHANCE_FILE_TTL = 120
+_MAX_ENHANCE_FILES = 4
+_enhance_files: dict[str, tuple[float, str, bytes]] = {}
+_enhance_files_lock = threading.Lock()
+
+
+def _store_enhance_file(data: bytes, filename: str) -> str:
+    key = uuid.uuid4().hex
+    now = time.time()
+    with _enhance_files_lock:
+        expired = [
+            item_key
+            for item_key, (created_at, _, _) in _enhance_files.items()
+            if now - created_at > _ENHANCE_FILE_TTL
+        ]
+        for item_key in expired:
+            _enhance_files.pop(item_key, None)
+        while len(_enhance_files) >= _MAX_ENHANCE_FILES:
+            oldest = min(_enhance_files, key=lambda item_key: _enhance_files[item_key][0])
+            _enhance_files.pop(oldest, None)
+        _enhance_files[key] = (now, filename, data)
+    return f"/tools/image-enhance/file/{key}"
+
+
+def _pop_enhance_file(key: str) -> tuple[str, bytes] | None:
+    with _enhance_files_lock:
+        item = _enhance_files.pop(key, None)
+    if item is None:
+        return None
+    created_at, filename, data = item
+    if time.time() - created_at > _ENHANCE_FILE_TTL:
+        return None
+    return filename, data
+
+
+@file_router.get("/image-enhance/file/{key}")
+def download_enhanced_image(key: str) -> Response:
+    item = _pop_enhance_file(key)
+    if item is None:
+        raise api_error(
+            status.HTTP_404_NOT_FOUND,
+            "ENHANCE_FILE_EXPIRED",
+            "修复结果已过期或不存在，请重新处理图片",
+        )
+    filename, data = item
+    encoded = urllib.parse.quote(filename)
+    return Response(
+        content=data,
+        media_type="image/png",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"enhanced.png\"; filename*=UTF-8''{encoded}"
+        },
+    )
 
 OLLAMA_CHAT_URL = "http://127.0.0.1:11434/api/chat"
 DEFAULT_MODEL = "qwen3:8b"
@@ -664,7 +722,7 @@ ENHANCE_PLAN_SYSTEM = (
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
 
-def _load_image_bytes(image: str) -> tuple[bytes, str]:
+def _load_image_bytes(image: str, referrer: str | None = None) -> tuple[bytes, str]:
     """把 http(s) 图片地址或 data URL 转成二进制与 MIME 类型。"""
     value = image.strip()
     if value.startswith("data:"):
@@ -682,13 +740,19 @@ def _load_image_bytes(image: str) -> tuple[bytes, str]:
         return data, mime
     if value.startswith(("http://", "https://")):
         parsed = urllib.parse.urlparse(value)
+        referer = ""
+        if referrer:
+            candidate = urllib.parse.urlparse(referrer.strip())
+            if candidate.scheme in ("http", "https") and candidate.netloc:
+                referer = referrer.strip()[:500]
         headers = {
             "User-Agent": (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                 "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
             ),
-            "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
-            "Referer": f"{parsed.scheme}://{parsed.netloc}/",
+            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.6",
+            "Referer": referer or f"{parsed.scheme}://{parsed.netloc}/",
         }
         request = urllib.request.Request(value, headers=headers)
         with urllib.request.urlopen(request, timeout=20) as response:
@@ -698,6 +762,22 @@ def _load_image_bytes(image: str) -> tuple[bytes, str]:
             mime = response.headers.get_content_type() or mimetypes.guess_type(value)[0] or "image/png"
             return data, mime
     raise ValueError("不支持的图片地址，请使用页面图片链接或 data URL")
+
+
+def _collect_watermarks(
+    plan: dict[str, object],
+    image_data_url: str,
+    info: dict[str, object],
+) -> list[tuple[float, float, float, float]]:
+    """合并视觉模型给出的水印框与 OCR 明确关键词命中的区域。"""
+    boxes: list[tuple[float, float, float, float]] = []
+    raw = plan.get("watermark")
+    if isinstance(raw, tuple) and len(raw) == 4:
+        boxes.append(raw)
+    elif isinstance(raw, list):
+        boxes.extend(item for item in raw if isinstance(item, tuple) and len(item) == 4)
+    boxes.extend(_detect_watermark_by_ocr(image_data_url, info))
+    return boxes
 
 
 WATERMARK_KEYWORDS = (
@@ -715,12 +795,33 @@ WATERMARK_KEYWORDS = (
     "微博",
     "小红书",
     "抖音",
-    "@",
 )
 
 
+WATERMARK_MAX_TEXT_LENGTH = 24
+WATERMARK_MAX_AREA_RATIO = 0.06
+WATERMARK_EDGE_MARGIN = 0.25
+
+
+def _is_watermark_region(
+    x0: float, y0: float, x1: float, y1: float, width: int, height: int
+) -> bool:
+    """水印通常位于图片边缘且区域较小；正文里的平台名/版权词不应被误判。"""
+    area_ratio = max(0.0, x1 - x0) * max(0.0, y1 - y0) / (width * height)
+    if area_ratio > WATERMARK_MAX_AREA_RATIO:
+        return False
+    cx = (x0 + x1) / 2 / width
+    cy = (y0 + y1) / 2 / height
+    return (
+        cx <= WATERMARK_EDGE_MARGIN
+        or cx >= 1 - WATERMARK_EDGE_MARGIN
+        or cy <= 0.2
+        or cy >= 0.8
+    )
+
+
 def _detect_watermark_by_ocr(image: str, info: dict[str, object]) -> list[tuple[float, float, float, float]]:
-    """视觉模型未给出水印位置时，用本地 OCR 在图片角落/关键词中兜底定位水印。"""
+    """仅在图片边缘小区域命中明确水印关键词时返回区域，避免误擦正文或大面积内容。"""
     width = int(info.get("width") or 0)
     height = int(info.get("height") or 0)
     if width <= 0 or height <= 0:
@@ -733,26 +834,22 @@ def _detect_watermark_by_ocr(image: str, info: dict[str, object]) -> list[tuple[
     margin = 4
     for line in lines:
         text = str(line.get("text") or "").strip().lower()
-        if not text:
+        if not text or len(text) > WATERMARK_MAX_TEXT_LENGTH:
+            continue
+        if not any(word in text for word in WATERMARK_KEYWORDS):
             continue
         x0, y0 = float(line["x0"]), float(line["y0"])
         x1, y1 = float(line["x1"]), float(line["y1"])
-        cx, cy = (x0 + x1) / 2 / width, (y0 + y1) / 2 / height
-        keyword_hit = any(word in text for word in WATERMARK_KEYWORDS)
-        corner_hit = (
-            len(text) <= 16
-            and float(line.get("score") or 1.0) < 0.88
-            and ((cx > 0.62 and cy > 0.72) or (cx < 0.38 and cy > 0.72))
-        )
-        if keyword_hit or corner_hit:
-            boxes.append(
-                (
-                    max(0.0, (x0 - margin) / width),
-                    max(0.0, (y0 - margin) / height),
-                    min(1.0, (x1 + margin) / width),
-                    min(1.0, (y1 + margin) / height),
-                )
+        if not _is_watermark_region(x0, y0, x1, y1, width, height):
+            continue
+        boxes.append(
+            (
+                max(0.0, (x0 - margin) / width),
+                max(0.0, (y0 - margin) / height),
+                min(1.0, (x1 + margin) / width),
+                min(1.0, (y1 + margin) / height),
             )
+        )
     return boxes
 
 
@@ -762,6 +859,7 @@ def _plan_enhancement(
     image: str,
     providers: Sequence[ProviderRead] | None,
     config: AppSettings | None,
+    prefer_model: str = "",
 ) -> dict[str, object]:
     """模型读取图片并制定工具参数（含放大倍率与水印位置）；不可用时回退默认参数。"""
     user_prompt = json.dumps({"image": info, "request": prompt}, ensure_ascii=False)
@@ -774,6 +872,7 @@ def _plan_enhancement(
             providers,
             config,
             json_mode=True,
+            prefer_model=prefer_model,
         )
         return parse_enhance_plan(output)
     except Exception:  # noqa: BLE001 - 视觉模型不可用时改用文本规划或默认参数
@@ -786,6 +885,7 @@ def _plan_enhancement(
             providers,
             config,
             json_mode=True,
+            prefer_model=prefer_model,
         )
     except Exception:  # noqa: BLE001 - 模型不可用时仍可用默认本地工具处理
         return parse_enhance_plan("")
@@ -832,16 +932,13 @@ def _pick_image_model(
     config: AppSettings,
     override: str = "",
 ) -> str:
+    """只有显式配置了图片重绘模型时才启用 AI 重绘，避免误用聊天模型产生费用。"""
     if (payload.model or "").strip():
         return str(payload.model).strip()
     if (override or "").strip():
         return str(override).strip()
     if (config.official_image_model or "").strip():
         return str(config.official_image_model).strip()
-    for provider in providers or []:
-        lowered = provider.model.lower()
-        if any(keyword in lowered for keyword in IMAGE_MODEL_KEYWORDS):
-            return provider.model
     return ""
 
 
@@ -895,17 +992,20 @@ def _resolve_image_endpoint(
     )
     if preferred is not None:
         return preferred.baseUrl.rstrip("/"), preferred.apiKey or config.official_api_key or ""
-    try:
-        base_url, api_key, _model = resolve_official_provider(
-            candidates,
-            config.official_api_key,
-            prefer_model=image_model,
-            fallback_base_url=config.official_base_url,
-            fallback_model=config.official_image_model or config.official_model,
-        )
-    except ValueError:
-        return None
-    return base_url.rstrip("/"), api_key
+    # 仅在明确的图片厂商/图片模型渠道中选择，绝不回退到聊天厂商地址
+    exact = next(
+        (
+            item
+            for item in candidates
+            if item.baseUrl
+            and item.model.lower() == image_model.lower()
+            and (item.apiKey or config.official_api_key)
+        ),
+        None,
+    )
+    if exact is not None:
+        return exact.baseUrl.rstrip("/"), exact.apiKey or config.official_api_key or ""
+    return None
 
 
 def _parse_generated_image(body: dict[str, Any]) -> bytes | None:
@@ -944,6 +1044,10 @@ def _regenerate_with_model(
         providers, cfg, image_model, image_provider_override
     )
     if endpoint is None:
+        if errors is not None:
+            errors.append(
+                f"未找到图片模型 {image_model} 对应的图片服务，请在设置页选择图片服务提供商或配置独立图像服务地址"
+            )
         return None
     base_url, api_key = endpoint
     model = image_model
@@ -1019,33 +1123,47 @@ def image_enhance(
     config: AppSettings = Depends(get_settings),
 ) -> ImageEnhanceResponse:
     """模型读取图片内容后重绘或本地工具处理，输出高分辨率无水印 PNG。"""
-    providers, cfg = _official_context(db, config)
+    cfg = config if isinstance(config, AppSettings) else get_settings()
+    providers: list[ProviderRead] = []
+    prefer_model = ""
     db_image_model = ""
     db_image_provider = ""
-    if isinstance(db, DBSession) and isinstance(config, AppSettings):
+    if isinstance(db, DBSession):
         try:
-            db_general = load_settings(db, cfg.api_token).general
-            db_image_model = db_general.imageModel
-            db_image_provider = db_general.imageProviderId
+            settings = load_settings(db, cfg.api_token)
+            providers = settings.general.providers
+            prefer_model = settings.model.model.strip()
+            db_image_model = settings.general.imageModel
+            db_image_provider = settings.general.imageProviderId
         except Exception:  # noqa: BLE001 - 读取设置失败时使用环境变量配置
-            db_image_model = ""
-            db_image_provider = ""
+            providers = []
     prompt = (payload.prompt or "").strip() or DEFAULT_ENHANCE_PROMPT
     try:
-        image_bytes, mime = _load_image_bytes(payload.image)
+        image_bytes, mime = _load_image_bytes(payload.image, referrer=payload.referrer)
     except (ValueError, OSError, urllib.error.URLError) as exc:
         raise api_error(
             status.HTTP_400_BAD_REQUEST,
             "IMAGE_FETCH_FAILED",
             f"获取页面图片失败：{exc}",
         ) from exc
+    if mime.lower().startswith("image/svg") or b"<svg" in image_bytes[:512].lower():
+        raise api_error(
+            status.HTTP_400_BAD_REQUEST,
+            "IMAGE_ENHANCE_FAILED",
+            "暂不支持 SVG 矢量图片，请使用 PNG/JPG/WebP 等位图",
+        )
     image_data_url = f"data:{mime};base64,{base64.b64encode(image_bytes).decode('ascii')}"
 
     warnings: list[str] = []
     method = "local-lanczos"
+    source_width = 0
+    scale = DEFAULT_SCALE
+    enhance_report: dict[str, object] = {}
     try:
         info = inspect_image(image_bytes)
-        plan = _plan_enhancement(info, prompt, image_data_url, providers, cfg)
+        plan = _plan_enhancement(
+            info, prompt, image_data_url, providers, cfg, prefer_model=prefer_model
+        )
         source_width = int(info.get("width") or 0)
         source_height = int(info.get("height") or 0)
         scale = int(plan["scale"])
@@ -1068,19 +1186,13 @@ def image_enhance(
                 source_width,
                 source_height,
                 sharpen=bool(plan["sharpen"]),
+                sr_model_path=cfg.local_sr_model_path,
+                sr_model_url=cfg.local_sr_model_url,
             )
         else:
             if redraw_errors:
                 warnings.append(f"图片重绘未启用（{redraw_errors[-1]}），已改用本地修复")
-            watermarks: list[tuple[float, float, float, float]] = []
-            raw_watermark = plan.get("watermark")
-            if isinstance(raw_watermark, tuple) and len(raw_watermark) == 4:
-                watermarks.append(raw_watermark)
-            elif isinstance(raw_watermark, list):
-                watermarks.extend(
-                    item for item in raw_watermark if isinstance(item, tuple) and len(item) == 4
-                )
-            watermarks.extend(_detect_watermark_by_ocr(image_data_url, info))
+            watermarks = _collect_watermarks(plan, image_data_url, info)
             reset_super_resolution_status()
             enhanced, width, height = enhance_image(
                 image_bytes,
@@ -1091,7 +1203,11 @@ def image_enhance(
                 use_local_ai=True,
                 sr_model_path=cfg.local_sr_model_path,
                 sr_model_url=cfg.local_sr_model_url,
+                report=enhance_report,
             )
+            if enhance_report.get("clamped"):
+                actual_scale = float(enhance_report.get("effective_scale") or scale)
+                warnings.append(f"输出像素超过上限，实际放大倍率已收窄为约 {actual_scale:.2f} 倍")
             sr_status = last_super_resolution_status()
             if sr_status.get("used") == "true":
                 method = "local-ai-sr"
@@ -1112,7 +1228,8 @@ def image_enhance(
             str(exc),
         ) from exc
 
-    data_url = f"data:image/png;base64,{base64.b64encode(enhanced).decode('ascii')}"
+    if method in ("local-ai-sr", "local-lanczos") and source_width > 0:
+        scale = max(1, round(width / source_width))
     source_name = (payload.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
     stem = source_name.rsplit(".", 1)[0].strip() if "." in source_name else source_name.strip()
     stem = re.sub(r'[\\/:*?"<>|\s]+', "_", stem).strip("._")
@@ -1121,6 +1238,12 @@ def image_enhance(
         if stem
         else f"ai-enhance-{int(time.time())}.png"
     )
+    data_url = (
+        f"data:image/png;base64,{base64.b64encode(enhanced).decode('ascii')}"
+        if payload.includeImage
+        else ""
+    )
+    download_url = _store_enhance_file(enhanced, filename)
     return ImageEnhanceResponse(
         image=data_url,
         prompt=prompt,
@@ -1130,4 +1253,5 @@ def image_enhance(
         height=height,
         method=method,
         warning="；".join(warnings) or None,
+        downloadUrl=download_url,
     )

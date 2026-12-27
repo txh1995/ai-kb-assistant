@@ -8,6 +8,7 @@ import {
 } from '../lib/storage';
 import type { CaptureMode, RuntimeRequest, RuntimeResponse } from '../lib/messaging';
 import {
+  HTTP_BASE,
   HttpError,
   httpRequest,
   localizeApiError,
@@ -481,25 +482,52 @@ export default defineBackground(() => {
         const controller = new AbortController();
         const active = { controller, cancelled: false };
         activeImageEnhance = active;
-        let result: { image: string; filename?: string; warning?: string | null };
+        let result: {
+          image?: string;
+          filename?: string;
+          warning?: string | null;
+          downloadUrl?: string | null;
+        };
         try {
           result = (await httpRequest({
             method: 'POST',
             path: '/tools/image-enhance',
-            body: { image: msg.imageUrl, filename: msg.filename },
+            body: {
+              image: msg.imageUrl,
+              filename: msg.filename,
+              referrer: msg.referrer,
+              includeImage: false,
+            },
             signal: controller.signal,
             timeoutMs: 240000,
-          })).data as { image: string; filename?: string; warning?: string | null };
+          })).data as {
+            image?: string;
+            filename?: string;
+            warning?: string | null;
+            downloadUrl?: string | null;
+          };
           if (active.cancelled) {
             return { ok: false, error: { code: 'CANCELLED', message: '已取消图片高清修复' } };
           }
           const filename = result.filename || `ai-enhance-${Date.now()}.png`;
+          const downloadSource = result.downloadUrl
+            ? `${HTTP_BASE}${result.downloadUrl}`
+            : result.image;
+          if (!downloadSource) {
+            return {
+              ok: false,
+              error: { code: 'DOWNLOAD_FAILED', message: '图片已生成但未返回可下载地址，请重试' },
+            };
+          }
           try {
-            await browser.downloads.download({ url: result.image, filename, saveAs: false });
+            await browser.downloads.download({ url: downloadSource, filename, saveAs: false });
           } catch {
             return {
               ok: false,
-              error: { code: 'DOWNLOAD_FAILED', message: '图片已生成但下载失败，请检查浏览器下载权限' },
+              error: {
+                code: 'DOWNLOAD_FAILED',
+                message: '图片已生成但下载失败，请检查浏览器下载权限或稍后重试',
+              },
             };
           }
           return { ok: true, data: { filename, warning: result.warning ?? undefined } };

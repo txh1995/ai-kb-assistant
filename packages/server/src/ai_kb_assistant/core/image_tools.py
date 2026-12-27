@@ -2,33 +2,59 @@
 
 import io
 import json
+import math
 
 from PIL import Image, ImageDraw, ImageFilter, UnidentifiedImageError
 
+from .image_utils import has_transparency
 from .super_resolution import (
     last_super_resolution_status,
     restore_super_resolution_status,
     super_resolve_local,
 )
 
-MAX_SOURCE_PIXELS = 40_000_000
+MAX_IMAGE_PIXELS = 24_000_000
+MAX_SOURCE_PIXELS = MAX_IMAGE_PIXELS
 DEFAULT_SCALE = 3
 MIN_SCALE = 2
 MAX_SCALE = 4
 MAX_WATERMARK_RATIO = 0.20
+MAX_TOTAL_WATERMARK_RATIO = 0.25
+
+
+def effective_scale(width: int, height: int, scale: int) -> float:
+    """按输出像素上限收窄放大倍率，避免大图高倍放大导致内存/超时失控。"""
+    pixels = max(1, width * height)
+    if pixels > MAX_IMAGE_PIXELS:
+        raise ValueError("图片尺寸过大（超过 2400 万像素），无法进行高清修复")
+    limit = math.sqrt(MAX_IMAGE_PIXELS / pixels)
+    return max(0.1, min(float(scale), limit))
 
 
 def inspect_image(image_bytes: bytes) -> dict[str, object]:
-    """读取图片基础信息，供模型判断处理参数。"""
-    with Image.open(io.BytesIO(image_bytes)) as image:
-        width, height = image.size
-        return {
-            "width": width,
-            "height": height,
-            "format": image.format or "unknown",
-            "mode": image.mode,
-            "megapixels": round(width * height / 1_000_000, 2),
-        }
+    """读取并校验图片基础信息；无法识别或不支持的格式统一转成中文 ValueError。"""
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            # 完整解码以识别截断/损坏文件，避免后续环节才抛 500
+            image.load()
+            width, height = image.size
+            if width <= 0 or height <= 0:
+                raise ValueError("图片尺寸异常，无法进行高清修复")
+            return {
+                "width": width,
+                "height": height,
+                "format": image.format or "unknown",
+                "mode": image.mode,
+                "megapixels": round(width * height / 1_000_000, 2),
+            }
+    except UnidentifiedImageError as exc:
+        raise ValueError(
+            "图片内容无法识别，仅支持 PNG/JPG/WebP/BMP 等位图（不支持 SVG 矢量图）"
+        ) from exc
+    except Image.DecompressionBombError as exc:
+        raise ValueError("图片尺寸过大，无法进行高清修复") from exc
+    except OSError as exc:
+        raise ValueError("图片数据不完整或已损坏，无法读取") from exc
 
 
 def _normalize_box(
@@ -36,16 +62,18 @@ def _normalize_box(
 ) -> tuple[float, float, float, float] | None:
     """把模型输出的水印区域归一化为 (x0, y0, x1, y1)。"""
     if isinstance(value, dict):
-        raw = [value.get("x"), value.get("y"), value.get("w"), value.get("h")]
-        if any(item is None for item in raw):
-            raw = [
-                value.get("x0"),
-                value.get("y0"),
-                value.get("x1"),
-                value.get("y1"),
-            ]
+        if all(value.get(key) is not None for key in ("x0", "y0", "x1", "y1")):
+            try:
+                x0, y0, x1, y1 = (
+                    float(value[key]) for key in ("x0", "y0", "x1", "y1")  # type: ignore[arg-type]
+                )
+            except (TypeError, ValueError):
+                return None
+            if x1 > x0 and y1 > y0 and all(0 <= item <= 1 for item in (x0, y0, x1, y1)):
+                return (x0, y0, x1, y1)
+            return None
         try:
-            x, y, w, h = (float(item) for item in raw)  # type: ignore[arg-type]
+            x, y, w, h = (float(value.get(key)) for key in ("x", "y", "w", "h"))  # type: ignore[arg-type]
         except (TypeError, ValueError):
             return None
         if w > 0 and h > 0 and all(0 <= item <= 1 for item in (x, y, w, h)):
@@ -56,14 +84,28 @@ def _normalize_box(
             numbers = [float(item) for item in value]
         except (TypeError, ValueError):
             return None
-        # 兼容 [x, y, w, h] 与 [x0, y0, x1, y1]
-        if numbers[2] > numbers[0] and numbers[3] > numbers[1] and numbers[2] <= 1.0:
-            return (numbers[0], numbers[1], numbers[2], numbers[3])
-        x, y, w, h = numbers
-        if w <= 0 or h <= 0:
-            return None
-        return (x, y, x + w, y + h)
+        x0, y0, third, fourth = numbers
+        # 与接口约定一致，优先按 [x, y, w, h] 解析；超出边界再兼容 [x0, y0, x1, y1]
+        if third > 0 and fourth > 0 and x0 + third <= 1.05 and y0 + fourth <= 1.05:
+            return (x0, y0, min(1.0, x0 + third), min(1.0, y0 + fourth))
+        if third > x0 and fourth > y0:
+            return (x0, y0, min(1.0, third), min(1.0, fourth))
+        return None
     return None
+
+
+def _as_bool(value: object, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("true", "1", "yes", "on"):
+            return True
+        if lowered in ("false", "0", "no", "off"):
+            return False
+    return default
 
 
 def parse_enhance_plan(output: str) -> dict[str, object]:
@@ -91,8 +133,8 @@ def parse_enhance_plan(output: str) -> dict[str, object]:
     except (TypeError, ValueError):
         scale = DEFAULT_SCALE
     scale = max(MIN_SCALE, min(MAX_SCALE, scale))
-    sharpen = data.get("sharpen", True) is not False
-    denoise = data.get("denoise", False) is True
+    sharpen = _as_bool(data.get("sharpen", True), True)
+    denoise = _as_bool(data.get("denoise", False), False)
     raw_watermark = data.get("watermark")
     watermark: list[tuple[float, float, float, float]] = []
     if isinstance(raw_watermark, list) and raw_watermark and not isinstance(raw_watermark[0], (int, float)):
@@ -119,7 +161,8 @@ def _pixel_boxes(
     height: int,
     boxes: list[tuple[float, float, float, float]],
 ) -> list[tuple[int, int, int, int]]:
-    result: list[tuple[int, int, int, int]] = []
+    image_area = width * height
+    candidates: list[tuple[int, int, int, int]] = []
     for box in boxes:
         x0 = max(0, min(width - 1, int(box[0] * width)))
         y0 = max(0, min(height - 1, int(box[1] * height)))
@@ -127,13 +170,24 @@ def _pixel_boxes(
         y1 = max(0, min(height, int(box[3] * height)))
         if x1 - x0 < 3 or y1 - y0 < 3:
             continue
-        if (x1 - x0) * (y1 - y0) > width * height * MAX_WATERMARK_RATIO:
+        if (x1 - x0) * (y1 - y0) > image_area * MAX_WATERMARK_RATIO:
+            continue
+        candidates.append((x0, y0, x1, y1))
+    # 小框优先（更可能是角标/签名水印），并限制总覆盖面积，避免多框叠加擦掉大片画面
+    candidates.sort(key=lambda item: (item[2] - item[0]) * (item[3] - item[1]))
+    result: list[tuple[int, int, int, int]] = []
+    total = 0
+    budget = image_area * MAX_TOTAL_WATERMARK_RATIO
+    for x0, y0, x1, y1 in candidates:
+        area = (x1 - x0) * (y1 - y0)
+        if total + area > budget:
             continue
         result.append((x0, y0, x1, y1))
+        total += area
     return result
 
 
-def _stroke_mask(roi: object, cv2: object, np: object) -> object | None:
+def _stroke_mask(roi: object, cv2: object, np: object) -> object:
     """在疑似水印矩形内只标记文字笔画，尽量保留周围背景纹理。"""
     gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
     background = cv2.GaussianBlur(gray, (0, 0), 5)
@@ -146,8 +200,10 @@ def _stroke_mask(roi: object, cv2: object, np: object) -> object | None:
     strokes = cv2.bitwise_or(edges, tones)
     strokes = cv2.dilate(strokes, np.ones((3, 3), dtype=np.uint8), iterations=1)
     ratio = float(np.count_nonzero(strokes)) / strokes.size
-    if ratio < 0.02 or ratio > 0.80:
-        return None
+    if ratio > 0.85:
+        # 纹理过密无法可靠区分笔画时使用整框，后续仍受总覆盖面积上限约束
+        return np.full_like(strokes, 255)
+    # 稀疏笔画只修检测到的部分，不再退回整块矩形把小水印周围背景糊掉
     return strokes
 
 
@@ -169,16 +225,15 @@ def _inpaint_watermarks(
         mask = np.zeros(arr.shape[:2], dtype=np.uint8)
         for x0, y0, x1, y1 in pixel_boxes:
             strokes = _stroke_mask(arr[y0:y1, x0:x1], cv2, np)
-            if strokes is None:
-                cv2.rectangle(mask, (x0, y0), (x1, y1), 255, thickness=-1)
-            else:
-                mask[y0:y1, x0:x1] = np.maximum(mask[y0:y1, x0:x1], strokes)
+            mask[y0:y1, x0:x1] = np.maximum(mask[y0:y1, x0:x1], strokes)
         pad = 2
         mask = cv2.dilate(
             mask,
             np.ones((pad * 2 + 1, pad * 2 + 1), dtype=np.uint8),
             iterations=1,
         )
+        if float(np.count_nonzero(mask)) / mask.size > MAX_TOTAL_WATERMARK_RATIO:
+            return target
         repaired = cv2.inpaint(arr, mask, 3, cv2.INPAINT_TELEA)
         result = Image.fromarray(cv2.cvtColor(repaired, cv2.COLOR_BGR2RGB))
         if target.mode == "RGBA":
@@ -214,8 +269,10 @@ def finalize_generated_image(
     min_width: int,
     min_height: int,
     sharpen: bool = True,
+    sr_model_path: str | None = None,
+    sr_model_url: str | None = None,
 ) -> tuple[bytes, int, int]:
-    """把模型重绘结果统一为 PNG；仅当小于原图尺寸时放大，避免二次放大发糊。"""
+    """把模型重绘结果统一为 PNG；不足原图尺寸时使用同一份超分配置补足。"""
     try:
         with Image.open(io.BytesIO(image_bytes)) as generated:
             generated.load()
@@ -233,13 +290,24 @@ def finalize_generated_image(
                         break
                     buffer = io.BytesIO()
                     current.save(buffer, format="PNG")
-                    upscaled = super_resolve_local(buffer.getvalue())
-                    if upscaled is None or upscaled[1] <= current.width or upscaled[2] <= current.height:
+                    upscaled = super_resolve_local(
+                        buffer.getvalue(),
+                        model_path=sr_model_path,
+                        model_url=sr_model_url,
+                    )
+                    if (
+                        upscaled is None
+                        or upscaled[1] <= current.width
+                        or upscaled[2] <= current.height
+                        or upscaled[1] * upscaled[2] > MAX_IMAGE_PIXELS
+                    ):
                         break
                     try:
                         with Image.open(io.BytesIO(upscaled[0])) as candidate:
                             candidate.load()
-                            current = candidate.convert("RGBA" if "A" in candidate.getbands() else "RGB")
+                            current = candidate.convert(
+                                "RGBA" if has_transparency(candidate) else "RGB"
+                            )
                     except UnidentifiedImageError:
                         break
                 generated = current
@@ -259,8 +327,8 @@ def finalize_generated_image(
             output = io.BytesIO()
             generated.save(output, format="PNG", optimize=True)
             return output.getvalue(), generated.width, generated.height
-    except UnidentifiedImageError as exc:
-        raise ValueError("模型返回的图片内容无法识别") from exc
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ValueError("模型返回的图片内容无法识别或已损坏") from exc
 
 
 def enhance_image(
@@ -274,6 +342,7 @@ def enhance_image(
     use_local_ai: bool = False,
     sr_model_path: str | None = None,
     sr_model_url: str | None = None,
+    report: dict[str, object] | None = None,
 ) -> tuple[bytes, int, int]:
     """增加分辨率并输出清晰度更好的 PNG：优先本地 AI 超分，失败回退传统放大。"""
     scale = max(MIN_SCALE, min(MAX_SCALE, scale))
@@ -281,10 +350,12 @@ def enhance_image(
         with Image.open(io.BytesIO(image_bytes)) as source:
             source.load()
             width, height = source.size
-            if width * height > MAX_SOURCE_PIXELS:
-                raise ValueError("图片尺寸过大，无法进行高清修复")
+            limited_scale = effective_scale(width, height, scale)
+            if report is not None:
+                report["effective_scale"] = limited_scale
+                report["clamped"] = limited_scale < float(scale) - 1e-6
             if source.mode not in ("RGB", "RGBA"):
-                source = source.convert("RGBA" if "A" in source.getbands() else "RGB")
+                source = source.convert("RGBA" if has_transparency(source) else "RGB")
             elif source.mode == "RGBA":
                 source = source.copy()
             boxes: list[tuple[float, float, float, float]] = []
@@ -299,7 +370,10 @@ def enhance_image(
                 source = source.filter(ImageFilter.SMOOTH)
 
             target: Image.Image | None = None
-            target_size = (width * scale, height * scale)
+            target_size = (
+                max(1, int(round(width * limited_scale))),
+                max(1, int(round(height * limited_scale))),
+            )
             if use_local_ai:
                 cleaned = io.BytesIO()
                 source.save(cleaned, format="PNG")
@@ -322,6 +396,12 @@ def enhance_image(
                         # 保持 AI 整数倍输出（2x / 4x），不把 2x 结果再插值到 3x
                         ai_scale = 4 if sr_width >= width * 3.5 and sr_height >= height * 3.5 else 2
                         ai_size = (width * ai_scale, height * ai_scale)
+                        if ai_size[0] * ai_size[1] > MAX_IMAGE_PIXELS:
+                            factor = math.sqrt(MAX_IMAGE_PIXELS / (ai_size[0] * ai_size[1]))
+                            ai_size = (
+                                max(1, int(round(ai_size[0] * factor))),
+                                max(1, int(round(ai_size[1] * factor))),
+                            )
                         try:
                             sr_image = Image.open(io.BytesIO(sr_bytes))
                             sr_image.load()
@@ -341,5 +421,5 @@ def enhance_image(
             output = io.BytesIO()
             target.save(output, format="PNG", optimize=True)
             return output.getvalue(), target.width, target.height
-    except UnidentifiedImageError as exc:
-        raise ValueError("图片内容无法识别，请确认是有效的图片文件") from exc
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ValueError("图片内容无法识别或已损坏，请确认是有效的位图文件") from exc

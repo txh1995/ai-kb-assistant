@@ -6,6 +6,7 @@
 
 import io
 import os
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -13,6 +14,7 @@ from pathlib import Path
 from PIL import Image
 
 from ..config import PROJECT_ROOT
+from .image_utils import has_transparency
 
 _MODEL_FILE = "AXERA-TECH/SuperResolution/resolve/b5f9fc9d333b3f10422f5575985bfc435eb40885/model_convert/onnx/espcn_x2_T9.onnx"
 DEFAULT_MODEL_URLS = (
@@ -23,16 +25,25 @@ DEFAULT_MODEL_URL = DEFAULT_MODEL_URLS[0]
 DEFAULT_MODEL_PATH = PROJECT_ROOT / "data" / "models" / "espcn_x2_T9.onnx"
 MIN_MODEL_BYTES = 20_000
 MAX_MODEL_BYTES = 50 * 1024 * 1024
-MAX_SOURCE_PIXELS = 8_000_000
+MAX_SOURCE_PIXELS = 8_500_000
 DOWNLOAD_COOLDOWN = 600
 _download_failed_at = 0.0
+_download_lock = threading.Lock()
 _sessions: dict[str, object] = {}
-_status: dict[str, str] = {"used": "false", "reason": "", "model": ""}
+_local = threading.local()
+
+
+def _current_status() -> dict[str, str]:
+    status = getattr(_local, "status", None)
+    if not isinstance(status, dict):
+        status = {"used": "false", "reason": "", "model": ""}
+        _local.status = status
+    return status
 
 
 def last_super_resolution_status() -> dict[str, str]:
-    """返回最近一次本地 AI 超分的执行状态，供接口向用户说明是否真实使用 AI 超分。"""
-    return dict(_status)
+    """返回当前请求最近一次本地 AI 超分状态（线程隔离，避免并发请求串扰）。"""
+    return dict(_current_status())
 
 
 def reset_super_resolution_status() -> None:
@@ -46,8 +57,7 @@ def restore_super_resolution_status(status: dict[str, str]) -> None:
 
 
 def _set_status(used: bool, reason: str = "", model: str = "") -> None:
-    global _status
-    _status = {"used": "true" if used else "false", "reason": reason, "model": model}
+    _local.status = {"used": "true" if used else "false", "reason": reason, "model": model}
 
 
 def _ensure_model(model_path: str | None, model_url: str | None) -> Path | None:
@@ -62,29 +72,36 @@ def _ensure_model(model_path: str | None, model_url: str | None) -> Path | None:
     urls = (configured,) if configured else DEFAULT_MODEL_URLS
     if not urls:
         return None
-    if time.time() - _download_failed_at < DOWNLOAD_COOLDOWN:
-        return None
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        last_error: Exception | None = None
-        for url in urls:
-            try:
-                request = urllib.request.Request(url, headers={"User-Agent": "ai-kb-assistant"})
-                with urllib.request.urlopen(request, timeout=30) as response:
-                    data = response.read(MAX_MODEL_BYTES + 1)
-                if len(data) < MIN_MODEL_BYTES or len(data) > MAX_MODEL_BYTES:
-                    raise ValueError("超分模型文件大小异常")
-                temp_path = path.with_suffix(path.suffix + ".tmp")
-                temp_path.write_bytes(data)
-                temp_path.replace(path)
-                _download_failed_at = 0.0
+    # 并发首次请求时串行下载，避免多个线程同时写同一个临时文件
+    with _download_lock:
+        try:
+            if path.is_file() and path.stat().st_size >= MIN_MODEL_BYTES:
                 return path
-            except Exception as exc:  # noqa: BLE001 - 依次尝试下一个镜像地址
-                last_error = exc
-        raise last_error or RuntimeError("超分模型下载失败")
-    except Exception:  # noqa: BLE001 - 下载失败时进入冷却并回退传统放大
-        _download_failed_at = time.time()
-        return None
+        except OSError:
+            pass
+        if time.time() - _download_failed_at < DOWNLOAD_COOLDOWN:
+            return None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            last_error: Exception | None = None
+            for url in urls:
+                try:
+                    request = urllib.request.Request(url, headers={"User-Agent": "ai-kb-assistant"})
+                    with urllib.request.urlopen(request, timeout=30) as response:
+                        data = response.read(MAX_MODEL_BYTES + 1)
+                    if len(data) < MIN_MODEL_BYTES or len(data) > MAX_MODEL_BYTES:
+                        raise ValueError("超分模型文件大小异常")
+                    temp_path = path.with_suffix(f".{threading.get_ident()}.tmp")
+                    temp_path.write_bytes(data)
+                    temp_path.replace(path)
+                    _download_failed_at = 0.0
+                    return path
+                except Exception as exc:  # noqa: BLE001 - 依次尝试下一个镜像地址
+                    last_error = exc
+            raise last_error or RuntimeError("超分模型下载失败")
+        except Exception:  # noqa: BLE001 - 下载失败时进入冷却并回退传统放大
+            _download_failed_at = time.time()
+            return None
 
 
 def _load_session(path: Path) -> object | None:
@@ -164,7 +181,7 @@ def _infer_plane(
     height, width = plane.shape[:2]
     if fixed_h and fixed_w:
         scale: int | None = None
-        tiles: list[tuple[int, int, object]] = []
+        canvas: object | None = None
         overlap = max(2, min(8, min(fixed_h, fixed_w) // 8))
         step_h = max(1, fixed_h - overlap)
         step_w = max(1, fixed_w - overlap)
@@ -193,20 +210,21 @@ def _infer_plane(
                 tile_scale = output.shape[0] // fixed_h
                 if tile_scale != output.shape[1] // fixed_w:
                     return None
-                scale = tile_scale
-                tiles.append((y, x, output))
-        if not scale:
-            return None
-        if channels == 1:
-            canvas = np.zeros((height * scale, width * scale), dtype=np.float32)
-        else:
-            canvas = np.zeros((height * scale, width * scale, channels), dtype=np.float32)
-        for y, x, output in tiles:
-            crop_h = min(fixed_h, height - y) * scale
-            crop_w = min(fixed_w, width - x) * scale
-            canvas[y * scale : y * scale + crop_h, x * scale : x * scale + crop_w] = output[
-                :crop_h, :crop_w
-            ]
+                if scale is None:
+                    scale = tile_scale
+                    if channels == 1:
+                        canvas = np.zeros((height * scale, width * scale), dtype=np.float32)
+                    else:
+                        canvas = np.zeros(
+                            (height * scale, width * scale, channels), dtype=np.float32
+                        )
+                elif tile_scale != scale:
+                    return None
+                crop_h = min(fixed_h, height - y) * scale
+                crop_w = min(fixed_w, width - x) * scale
+                canvas[
+                    y * scale : y * scale + crop_h, x * scale : x * scale + crop_w
+                ] = output[:crop_h, :crop_w]
         return canvas
 
     pad_h = (4 - height % 4) % 4
@@ -246,7 +264,7 @@ def super_resolve_local(
             if width < 64 or height < 64 or width * height > MAX_SOURCE_PIXELS:
                 _set_status(False, "图片尺寸超出本地 AI 超分支持范围")
                 return None
-            has_alpha = source.mode in ("RGBA", "LA")
+            has_alpha = has_transparency(source)
             rgb = source.convert("RGB")
             alpha = source.convert("RGBA").getchannel("A") if has_alpha else None
     except Exception:  # noqa: BLE001

@@ -2185,6 +2185,311 @@ class ImageEnhanceTestCase(unittest.TestCase):
         self.assertLess(box[0][0], 0.6)
         self.assertGreater(box[0][2], 0.9)
 
+    def test_watermark_ocr_ignores_generic_corner_text(self) -> None:
+        info = {"width": 100, "height": 100}
+        with patch.object(
+            tools_router,
+            "extract_lines",
+            return_value=[
+                {
+                    "text": "风景照片 2024",
+                    "score": 0.62,
+                    "x0": 60,
+                    "y0": 80,
+                    "x1": 95,
+                    "y1": 92,
+                }
+            ],
+        ):
+            box = tools_router._detect_watermark_by_ocr("data:image/png;base64,AAAA", info)
+        self.assertEqual(box, [])
+
+    def test_pick_image_model_requires_explicit_config(self) -> None:
+        providers = [
+            ProviderRead(
+                id="p-image",
+                type="official",
+                name="Image",
+                baseUrl="https://images.example.com/v1",
+                model="gpt-image-1",
+                apiKey="sk-img",
+            )
+        ]
+        self.assertEqual(
+            tools_router._pick_image_model(
+                ImageEnhanceRequest(image="https://example.com/a.png"),
+                providers,
+                ServerSettings(api_token=PASSPHRASE),
+            ),
+            "",
+        )
+        self.assertEqual(
+            tools_router._pick_image_model(
+                ImageEnhanceRequest(image="https://example.com/a.png"),
+                providers,
+                ServerSettings(api_token=PASSPHRASE),
+                override="gpt-image-1",
+            ),
+            "gpt-image-1",
+        )
+
+    def test_load_image_bytes_uses_explicit_referrer(self) -> None:
+        sample = self._sample_png()
+        from email.message import Message
+
+        header = Message()
+        header.add_header("Content-Type", "image/png")
+
+        class _Response:
+            headers = header
+
+            def __enter__(self) -> "_Response":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def read(self, size: int = -1) -> bytes:
+                return sample
+
+        with patch.object(tools_router.urllib.request, "urlopen", return_value=_Response()) as opener:
+            tools_router._load_image_bytes(
+                "https://cdn.example.com/a.png",
+                referrer="https://page.example.com/post/1",
+            )
+        headers = opener.call_args.args[0].headers
+        self.assertEqual(headers["Referer"], "https://page.example.com/post/1")
+
+    def test_finalize_generated_image_passes_sr_config(self) -> None:
+        import io
+
+        from PIL import Image
+
+        from ai_kb_assistant.core import image_tools
+
+        generated = io.BytesIO()
+        Image.new("RGB", (64, 48), (30, 60, 90)).save(generated, format="PNG")
+        upscaled = io.BytesIO()
+        Image.new("RGB", (256, 192), (30, 60, 90)).save(upscaled, format="PNG")
+        with patch.object(
+            image_tools,
+            "super_resolve_local",
+            return_value=(upscaled.getvalue(), 256, 192),
+        ) as sr:
+            data, width, height = image_tools.finalize_generated_image(
+                generated.getvalue(),
+                200,
+                150,
+                sr_model_path="/models/custom.onnx",
+                sr_model_url="https://mirror.example.com/custom.onnx",
+            )
+        self.assertEqual((width, height), (256, 192))
+        _ = data
+        sr.assert_called()
+        self.assertEqual(sr.call_args.kwargs["model_path"], "/models/custom.onnx")
+        self.assertEqual(sr.call_args.kwargs["model_url"], "https://mirror.example.com/custom.onnx")
+
+    def test_image_enhance_returns_400_for_invalid_image(self) -> None:
+        with patch.object(
+            tools_router, "_load_image_bytes", return_value=(b"not an image", "image/png")
+        ):
+            with self.assertRaises(HTTPException) as ctx:
+                tools_router.image_enhance(
+                    ImageEnhanceRequest(image="https://example.com/a.png"),
+                    db=self.session,
+                    config=ServerSettings(api_token=PASSPHRASE),
+                )
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("IMAGE_ENHANCE_FAILED", str(ctx.exception.detail))
+        self.assertIn("图片内容无法识别", str(ctx.exception.detail))
+
+    def test_image_enhance_rejects_svg(self) -> None:
+        with patch.object(
+            tools_router, "_load_image_bytes", return_value=(b"<svg></svg>", "image/svg+xml")
+        ):
+            with self.assertRaises(HTTPException) as ctx:
+                tools_router.image_enhance(
+                    ImageEnhanceRequest(image="https://example.com/a.svg"),
+                    db=self.session,
+                    config=ServerSettings(api_token=PASSPHRASE),
+                )
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("SVG", str(ctx.exception.detail))
+
+    def test_plan_enhancement_uses_preferred_model(self) -> None:
+        with patch.object(
+            tools_router, "_vision_completion", return_value='{"scale": 2}' 
+        ) as vision:
+            tools_router._plan_enhancement(
+                {"width": 100, "height": 100},
+                "提升清晰度",
+                "data:image/png;base64,AAAA",
+                [],
+                ServerSettings(api_token=PASSPHRASE),
+                prefer_model="gpt-4o-mini",
+            )
+        self.assertEqual(vision.call_args.kwargs["prefer_model"], "gpt-4o-mini")
+
+    def test_super_resolution_supports_4k_images(self) -> None:
+        from ai_kb_assistant.core import super_resolution
+
+        self.assertGreaterEqual(super_resolution.MAX_SOURCE_PIXELS, 3840 * 2160)
+
+    def test_watermark_ocr_ignores_center_keyword_text(self) -> None:
+        info = {"width": 1000, "height": 800}
+        with patch.object(
+            tools_router,
+            "extract_lines",
+            return_value=[
+                {
+                    "text": "小红书运营方案",
+                    "score": 0.95,
+                    "x0": 300,
+                    "y0": 300,
+                    "x1": 700,
+                    "y1": 360,
+                }
+            ],
+        ):
+            box = tools_router._detect_watermark_by_ocr("data:image/png;base64,AAAA", info)
+        self.assertEqual(box, [])
+
+    def test_inspect_image_rejects_truncated_image(self) -> None:
+        import io
+
+        from PIL import Image
+
+        from ai_kb_assistant.core import image_tools
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (120, 90), (120, 160, 200)).save(buffer, format="PNG")
+        truncated = buffer.getvalue()[:-30]
+        with self.assertRaises(ValueError) as ctx:
+            image_tools.inspect_image(truncated)
+        self.assertIn("无法", str(ctx.exception))
+
+    def test_enhance_image_preserves_palette_transparency(self) -> None:
+        import io
+
+        from PIL import Image
+
+        from ai_kb_assistant.core import image_tools
+
+        palette = Image.new("P", (40, 30), 0)
+        buffer = io.BytesIO()
+        palette.save(buffer, format="PNG", transparency=0)
+        data, width, height = image_tools.enhance_image(buffer.getvalue(), scale=2)
+        self.assertEqual((width, height), (80, 60))
+        with Image.open(io.BytesIO(data)) as output:
+            self.assertIn("A", output.getbands())
+            self.assertEqual(output.getpixel((0, 0))[3], 0)
+
+    def test_pixel_boxes_caps_total_watermark_area(self) -> None:
+        from ai_kb_assistant.core import image_tools
+
+        boxes = [(0.0, 0.0, 0.4, 0.4), (0.5, 0.5, 0.9, 0.9)]
+        selected = image_tools._pixel_boxes(100, 100, boxes)
+        self.assertEqual(len(selected), 1)
+
+    def test_image_enhance_returns_download_url_without_inline_image(self) -> None:
+        with (
+            patch.object(tools_router, "_load_image_bytes", return_value=(self._sample_png(), "image/png")),
+            patch.object(tools_router, "_detect_watermark_by_ocr", return_value=[]),
+            patch.object(tools_router, "_regenerate_with_model", return_value=None),
+            patch.object(tools_router, "_plan_enhancement", return_value={"scale": 2, "sharpen": True}),
+        ):
+            result = tools_router.image_enhance(
+                ImageEnhanceRequest(
+                    image="https://example.com/photo.png",
+                    filename="照片.png",
+                    includeImage=False,
+                ),
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertEqual(result.image, "")
+        self.assertTrue(
+            result.downloadUrl and result.downloadUrl.startswith("/tools/image-enhance/file/")
+        )
+        key = result.downloadUrl.rsplit("/", 1)[-1]
+        response = tools_router.download_enhanced_image(key)
+        self.assertTrue(response.body.startswith(b"\x89PNG"))
+        with self.assertRaises(HTTPException) as ctx:
+            tools_router.download_enhanced_image(key)
+        self.assertEqual(ctx.exception.status_code, 404)
+
+    def test_enhance_image_clamps_output_pixels(self) -> None:
+        import io
+
+        from PIL import Image
+
+        from ai_kb_assistant.core import image_tools
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (300, 200), (10, 20, 30)).save(buffer, format="PNG")
+        report: dict[str, object] = {}
+        with patch.object(image_tools, "MAX_IMAGE_PIXELS", 100_000):
+            _, width, height = image_tools.enhance_image(
+                buffer.getvalue(), scale=3, report=report
+            )
+        self.assertLessEqual(width * height, 100_000)
+        self.assertTrue(report.get("clamped"))
+        self.assertLess(float(report["effective_scale"]), 3.0)
+
+    def test_parse_enhance_plan_handles_dict_boxes_and_string_bools(self) -> None:
+        from ai_kb_assistant.core import image_tools
+
+        plan = image_tools.parse_enhance_plan(
+            json.dumps(
+                {
+                    "scale": 2,
+                    "sharpen": "false",
+                    "denoise": "true",
+                    "watermark": {"x0": 0.6, "y0": 0.6, "x1": 0.95, "y1": 0.95},
+                }
+            )
+        )
+        self.assertFalse(plan["sharpen"])
+        self.assertTrue(plan["denoise"])
+        self.assertEqual(plan["watermark"], [(0.6, 0.6, 0.95, 0.95)])
+        plan2 = image_tools.parse_enhance_plan(
+            json.dumps({"scale": 2, "watermark": [0.1, 0.2, 0.3, 0.1]})
+        )
+        box = plan2["watermark"][0]
+        for actual, expected in zip(box, (0.1, 0.2, 0.4, 0.3)):
+            self.assertAlmostEqual(actual, expected, places=6)
+
+    def test_resolve_image_endpoint_does_not_fallback_to_chat_provider(self) -> None:
+        providers = [
+            ProviderRead(
+                id="p-chat",
+                type="official",
+                name="DeepSeek",
+                baseUrl="https://api.deepseek.com",
+                model="deepseek-flash",
+                apiKey="sk-ds",
+            )
+        ]
+        self.assertIsNone(
+            tools_router._resolve_image_endpoint(
+                providers,
+                ServerSettings(api_token=PASSPHRASE),
+                "gpt-image-1",
+            )
+        )
+        errors: list[str] = []
+        result = tools_router._regenerate_with_model(
+            self._sample_png(),
+            "image/png",
+            {},
+            ImageEnhanceRequest(image="https://example.com/a.png", model="gpt-image-1"),
+            providers,
+            ServerSettings(api_token=PASSPHRASE),
+            errors=errors,
+        )
+        self.assertIsNone(result)
+        self.assertTrue(any("未找到图片模型" in item for item in errors))
+
     def test_image_enhance_passes_data_url_to_watermark_ocr(self) -> None:
         with (
             patch.object(tools_router, "_load_image_bytes", return_value=(self._sample_png(), "image/png")),
@@ -2283,6 +2588,7 @@ class ImageEnhanceTestCase(unittest.TestCase):
                 ImageEnhanceRequest(image="https://example.com/a.png"),
                 providers,
                 ServerSettings(api_token=PASSPHRASE),
+                image_model_override="gpt-image-1",
                 errors=errors,
             )
         self.assertIsNone(result)

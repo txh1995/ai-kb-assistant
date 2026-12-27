@@ -376,6 +376,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tools/image-enhance/file/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Enhanced Image */
+        get: operations["download_enhanced_image_tools_image_enhance_file__key__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -691,6 +708,17 @@ export interface components {
              * @description 原图文件名，用于生成下载文件名
              */
             filename?: string | null;
+            /**
+             * Referrer
+             * @description 图片所在页面地址，后端抓取防盗链图片时作为 Referer
+             */
+            referrer?: string | null;
+            /**
+             * Includeimage
+             * @description 响应是否内联 base64 图片
+             * @default true
+             */
+            includeImage: boolean;
         };
         /** ImageEnhanceResponse */
         ImageEnhanceResponse: {
@@ -722,6 +750,8 @@ export interface components {
             method: string;
             /** Warning */
             warning?: string | null;
+            /** Downloadurl */
+            downloadUrl?: string | null;
         };
         /** MessageRead */
         MessageRead: {
@@ -1865,6 +1895,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BrowserPlanRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_enhanced_image_tools_image_enhance_file__key__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
