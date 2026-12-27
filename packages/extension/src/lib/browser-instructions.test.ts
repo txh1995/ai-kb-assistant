@@ -46,4 +46,21 @@ describe('parseBrowserInstructions', () => {
     const pressSteps = parseBrowserInstructions('按 Tab');
     expect(pressSteps?.[0]).toMatchObject({ action: 'press', value: 'Tab' });
   });
+
+  it('选择指令可以指定下拉框目标', () => {
+    expect(parseBrowserInstructions('在城市选择北京')?.[0]).toMatchObject({
+      action: 'select',
+      text: '城市',
+      value: '北京',
+    });
+    expect(parseBrowserInstructions('选择 城市 为 北京')?.[0]).toMatchObject({
+      action: 'select',
+      text: '城市',
+      value: '北京',
+    });
+    expect(parseBrowserInstructions('选择 本科')?.[0]).toMatchObject({
+      action: 'select',
+      value: '本科',
+    });
+  });
 });

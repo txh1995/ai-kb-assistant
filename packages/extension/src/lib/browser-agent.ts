@@ -43,7 +43,7 @@ export interface BrowserPlan {
   steps: BrowserStep[];
 }
 
-interface BrowserStepResult {
+export interface BrowserStepResult {
   ok: boolean;
   message?: string;
   text?: string;
@@ -101,7 +101,7 @@ function sleep(ms: number): Promise<void> {
 export async function waitForTabNavigation(
   tabId: number,
   previousUrl: string,
-  timeoutMs = 1500,
+  timeoutMs = 1200,
 ): Promise<{ navigated: boolean; url: string }> {
   return new Promise((resolve) => {
     let navigated = false;
@@ -114,7 +114,12 @@ export async function waitForTabNavigation(
       if (updatedTabId !== tabId) return;
       if (changeInfo.url) {
         latestUrl = changeInfo.url;
-        if (changeInfo.url !== previousUrl) navigated = true;
+        // URL 变化立即判定为已跳转，后续由 waitForTabReady 等待加载完成
+        if (changeInfo.url !== previousUrl) {
+          navigated = true;
+          finish();
+          return;
+        }
       }
       if (changeInfo.status === 'loading') navigated = true;
       if (navigated && changeInfo.status === 'complete') finish();
@@ -235,7 +240,7 @@ export async function executeBrowserStep(
     const message = (error as Error).message ?? '';
     // 点击/提交导致页面跳转或刷新时，消息通道会随旧页面销毁而断开，此时按已触发跳转处理
     if (
-      /message channel closed|listener indicated an asynchronous response|Receiving end does not exist|could not establish connection/i.test(
+      /message channel closed|message port closed|listener indicated an asynchronous response|Receiving end does not exist|could not establish connection|extension context invalidated|back\/forward cache/i.test(
         message,
       )
     ) {

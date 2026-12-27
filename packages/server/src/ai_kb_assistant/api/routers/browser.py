@@ -40,8 +40,12 @@ ALLOWED_ACTIONS = {
 def _filter_unknown_steps(data: dict[str, Any]) -> int:
     """过滤模型输出的未知动作，避免单个不支持动作导致整份计划解析失败。"""
     raw_steps = data.get("steps")
-    if not isinstance(raw_steps, list):
+    if raw_steps is None:
+        data["steps"] = []
         return 0
+    if not isinstance(raw_steps, list):
+        data["steps"] = []
+        return 1
     kept: list[dict[str, Any]] = []
     dropped = 0
     for item in raw_steps:

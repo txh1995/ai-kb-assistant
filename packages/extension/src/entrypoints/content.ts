@@ -62,8 +62,6 @@ const INTERACTIVE_SELECTOR = [
   '[role="button"]',
   '[role="link"]',
   '[role="combobox"]',
-  '[role="option"]',
-  '[role="menuitem"]',
   '[contenteditable="true"]',
 ].join(',');
 const MAX_ELEMENTS = 80;
@@ -94,19 +92,33 @@ function isVisible(el: Element): boolean {
   return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
 }
 
+/** 是否为可点击控件（支持自定义 onclick/手型光标元素，避免误点 body 或普通容器）。 */
+function isClickableElement(el: Element): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.matches(INTERACTIVE_SELECTOR)) return true;
+  if (el.hasAttribute('onclick')) return true;
+  return window.getComputedStyle(el).cursor === 'pointer';
+}
+
+function ariaLabelText(el: Element): string {
+  const aria = el.getAttribute('aria-label') || '';
+  if (aria.trim()) return cleanText(aria);
+  const labelledBy = el.getAttribute('aria-labelledby');
+  if (labelledBy) {
+    const text = labelledBy
+      .split(/\s+/)
+      .map((id) => document.getElementById(id)?.innerText ?? '')
+      .join(' ');
+    if (text.trim()) return cleanText(text);
+  }
+  return '';
+}
+
 function formControlLabel(
   el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
 ): string {
-  const aria = el.getAttribute('aria-label') || '';
-  const labelledBy = el.getAttribute('aria-labelledby');
-  const byIds = labelledBy
-    ? labelledBy
-        .split(/\s+/)
-        .map((id) => document.getElementById(id)?.innerText ?? '')
-        .join(' ')
-    : '';
   const byFor = el.labels?.[0]?.innerText ?? el.closest('label')?.innerText ?? '';
-  return cleanText(aria || byIds || byFor || '');
+  return cleanText(ariaLabelText(el) || byFor || '');
 }
 
 function elementLabel(el: Element): string {
@@ -115,19 +127,23 @@ function elementLabel(el: Element): string {
     const inputType = el instanceof HTMLInputElement ? el.type.toLowerCase() : '';
     const sensitive = inputType === 'password';
     const label = formControlLabel(el);
-    const hint = label || el.placeholder || '';
-    // 密码框绝不能把已填值带入页面快照发送给模型
-    if (sensitive) {
-      return cleanText(hint || el.getAttribute('name') || el.getAttribute('title') || '密码输入框');
-    }
-    return cleanText(hint || el.value || el.getAttribute('name') || '');
+    const hint =
+      label ||
+      el.placeholder ||
+      el.getAttribute('name') ||
+      el.getAttribute('title') ||
+      '';
+    // 输入框中的已填内容（密码、身份证号等）一律不进入快照
+    if (sensitive) return cleanText(hint || '密码输入框');
+    return cleanText(hint || (inputType && inputType !== 'text' ? inputType : '') || tag || '输入框');
   }
   if (el instanceof HTMLSelectElement) {
     return cleanText(formControlLabel(el) || el.name || '');
   }
   return (
+    ariaLabelText(el) ||
     cleanText(el instanceof HTMLElement ? el.innerText : el.textContent) ||
-    cleanText(el.getAttribute('aria-label') || el.getAttribute('title') || '') ||
+    cleanText(el.getAttribute('title') || '') ||
     tag
   );
 }
@@ -310,7 +326,13 @@ function findTarget(target?: string | null, text?: string | null): Element | nul
     if (!/^\d+$/.test(target)) {
       try {
         const bySelector = document.querySelector(target);
-        if (bySelector && candidates.includes(bySelector)) return bySelector;
+        if (
+          bySelector &&
+          isVisible(bySelector) &&
+          (candidates.includes(bySelector) || isClickableElement(bySelector))
+        ) {
+          return bySelector;
+        }
       } catch {
         // 忽略无效选择器，继续按文本匹配
       }
@@ -528,16 +550,23 @@ async function executeStep(step: BrowserStep): Promise<BrowserStepResult> {
             url: location.href,
           };
         }
-        // 自定义下拉组件（div + role=combobox/listbox）：点击触发器后选择选项
+        // 自定义下拉组件（div + role=combobox/listbox）：按目标文本定位触发器后选择选项
         if (!wanted) return { ok: false, error: '缺少要选择的选项' };
+        const comboboxCandidates = Array.from(
+          document.querySelectorAll(
+            '[role="combobox"],[aria-haspopup="listbox"],[aria-haspopup="true"]',
+          ),
+        ).filter(isVisible);
+        const triggerNeedle = cleanText(step.text ?? step.target ?? '');
+        const matchedTrigger = triggerNeedle
+          ? comboboxCandidates.find((item) => elementLabel(item).includes(triggerNeedle))
+          : undefined;
         const trigger =
           (target instanceof HTMLElement ? target : null) ??
-          (Array.from(
-            document.querySelectorAll(
-              '[role="combobox"],[aria-haspopup="listbox"],[aria-haspopup="true"]',
-            ),
-          ).find(isVisible) as HTMLElement | undefined) ??
-          null;
+          (matchedTrigger instanceof HTMLElement ? matchedTrigger : null) ??
+          (comboboxCandidates.length === 1 && comboboxCandidates[0] instanceof HTMLElement
+            ? comboboxCandidates[0]
+            : null);
         if (!trigger) {
           return { ok: false, error: `未找到下拉选择框（${step.target ?? step.text ?? '当前页面'}）` };
         }

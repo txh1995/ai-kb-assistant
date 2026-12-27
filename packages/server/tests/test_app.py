@@ -1852,6 +1852,17 @@ class BrowserPlanTestCase(unittest.TestCase):
         self.assertEqual(plan.steps[0].action, "click")
         self.assertIn("已跳过 1 个不支持的操作", plan.summary)
 
+    def test_plan_handles_non_list_steps(self) -> None:
+        content = json.dumps({"summary": "说明", "steps": "invalid"}, ensure_ascii=False)
+        with patch.object(browser_router, "_complete", return_value=content):
+            plan = browser_router.plan_browser_task(
+                self._request(),
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertEqual(plan.steps, [])
+        self.assertIn("说明", plan.summary)
+
     def test_plan_reports_vendor_http_error_detail(self) -> None:
         import io
         import urllib.error

@@ -102,11 +102,30 @@ function parseSegment(raw: string): BrowserStep | null {
     return { action: 'hover', text: target, reason: `悬停在：${target}` };
   }
 
+  const selectInMatch =
+    /^(?:在|向|往|把)\s*(.+?)\s*(?:下拉框|下拉菜单|下拉列表|选择框)?\s*(?:中|里|内)?\s*(?:选择|选中|下拉选择)\s*[:：]?\s*(.+)$/u.exec(
+      segment,
+    );
+  if (selectInMatch) {
+    const rawField = selectInMatch[1].trim();
+    const field =
+      rawField.replace(/(下拉框|下拉菜单|下拉列表|选择框)$/u, '').trim() || rawField;
+    const option = selectInMatch[2].trim().replace(/^["'“”「」]+|["'“”「」]+$/gu, '');
+    if (!option) return null;
+    return { action: 'select', text: field, value: option, reason: `在「${field}」选择：${option}` };
+  }
+
   const selectMatch = /^(?:选择|选中|下拉选择)\s*(.+)$/u.exec(segment);
   if (selectMatch) {
-    const option = selectMatch[1].trim().replace(/^["'“”「」]+|["'“”「」]+$/gu, '');
-    if (!option) return null;
-    return { action: 'select', value: option, reason: `选择选项：${option}` };
+    const raw = selectMatch[1].trim().replace(/^["'“”「」]+|["'“”「」]+$/gu, '');
+    if (!raw) return null;
+    const parts = raw.split(/\s*(?:为|成|选项|：|:|->)\s*|\s+/u).filter(Boolean);
+    if (parts.length >= 2) {
+      const field = parts[0].replace(/(下拉框|下拉菜单|下拉列表|选择框)$/u, '').trim() || parts[0];
+      const option = parts.slice(1).join(' ');
+      return { action: 'select', text: field, value: option, reason: `在「${field}」选择：${option}` };
+    }
+    return { action: 'select', value: raw, reason: `选择选项：${raw}` };
   }
 
   const waitMatch = /^(?:等待|等)\s*(\d+(?:\.\d+)?)\s*(秒|毫秒|s|ms)?$/iu.exec(segment);
