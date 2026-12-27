@@ -169,6 +169,38 @@ describe('BrowserTaskController', () => {
     expect(planCount).toBe(2);
   });
 
+  it('确认后的敏感步骤执行时携带 sensitive 标记', async () => {
+    const executed: BrowserStep[] = [];
+    const { deps, states } = createDeps({
+      executeBrowserStep: async (_tabId: number, step: BrowserStep): Promise<BrowserStepResult> => {
+        executed.push(step);
+        return { ok: true, message: '已填入' };
+      },
+    });
+    const controller = new BrowserTaskController(deps);
+    const running = controller.start('在密码框输入 abc');
+    await waitFor(() => states.at(-1)?.status === 'confirm');
+    controller.confirm(true);
+    await running;
+    expect(executed).toHaveLength(1);
+    expect(executed[0]?.sensitive).toBe(true);
+    expect(states.at(-1)?.status).toBe('done');
+  });
+
+  it('执行抛出异常时正在执行的步骤标记为失败', async () => {
+    const { deps, states } = createDeps({
+      executeBrowserStep: async () => {
+        throw new Error('消息通道异常');
+      },
+    });
+    const controller = new BrowserTaskController(deps);
+    await controller.start('点击 搜索');
+    const last = states.at(-1)!;
+    expect(last.status).toBe('failed');
+    expect(last.steps[0].status).toBe('failed');
+    expect(last.error).toContain('消息通道异常');
+  });
+
   it('pressing Enter confirms except right after a search box input', () => {
     expect(
       isSensitiveStep(

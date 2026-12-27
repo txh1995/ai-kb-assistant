@@ -281,7 +281,16 @@ export class BrowserTaskController {
       this.publish({ ...emptyState(), status: 'failed', message, error: message });
       return;
     }
-    this.patch({ status: 'failed', message, error: message, canResume: false });
+    const runningIndex = this.state.steps.findIndex((step) => step.status === 'running');
+    const steps =
+      runningIndex >= 0
+        ? this.state.steps.map((step, index) =>
+            index === runningIndex
+              ? { ...step, status: 'failed' as const, message: step.message || message }
+              : step,
+          )
+        : this.state.steps;
+    this.patch({ steps, status: 'failed', message, error: message, canResume: false });
   }
 
   private buildResumePrompt(
@@ -353,7 +362,9 @@ export class BrowserTaskController {
         status: 'running',
         message: `正在执行第 ${i + 1}/${this.state.steps.length} 步…`,
       });
-      const result = await this.deps.executeBrowserStep(tabId, step);
+      // 确认后 state 中的步骤对象已更新（sensitive: true），必须重新读取再执行
+      const executable = this.state.steps[i];
+      const result = await this.deps.executeBrowserStep(tabId, executable);
       if (epoch !== this.epoch || !this.state) return;
       if (!result.ok) {
         const error = result.error ?? '执行失败';
@@ -366,10 +377,10 @@ export class BrowserTaskController {
         this.extracted = this.extracted ? `${this.extracted}\n\n${result.text}` : result.text;
       }
 
-      const explicitNavigation = step.action === 'navigate' || step.action === 'back';
+      const explicitNavigation = executable.action === 'navigate' || executable.action === 'back';
       let isNavigation = Boolean(result.navigated) || explicitNavigation;
       let destination = result.url || '';
-      if (!isNavigation && step.action === 'click') {
+      if (!isNavigation && executable.action === 'click') {
         if (result.url && result.url !== pageUrl) {
           isNavigation = true;
           destination = result.url;
