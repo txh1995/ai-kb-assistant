@@ -17,6 +17,8 @@ export default defineContentScript({
   matches: ['<all_urls>'],
   runAt: 'document_idle',
   main() {
+    // 只在顶层页面注入遮罩，避免 iframe 重复遮罩及裁剪坐标错位
+    if (window !== window.top) return;
     const flag = '__ai_assistant_capture_installed__';
     if ((window as unknown as Record<string, boolean>)[flag]) return;
     (window as unknown as Record<string, boolean>)[flag] = true;

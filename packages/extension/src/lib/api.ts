@@ -169,11 +169,15 @@ export const api = {
     model?: string;
     provider?: 'local' | 'official';
   }) =>
-    callBackground<BrowserPlan>({
-      kind: 'api',
-      method: 'POST',
-      path: '/browser/plan',
-      body: payload,
-    }),
+    callBackground<BrowserPlan>(
+      {
+        kind: 'api',
+        method: 'POST',
+        path: '/browser/plan',
+        body: payload,
+        timeoutMs: 90000,
+      },
+      95000,
+    ),
 
 };

@@ -213,8 +213,9 @@ export default defineBackground(() => {
     path: string,
     body?: unknown,
     timeoutMs?: number,
+    signal?: AbortSignal,
   ): Promise<unknown> {
-    return (await httpRequest({ method, path, body, timeoutMs })).data;
+    return (await httpRequest({ method, path, body, timeoutMs, signal })).data;
   }
 
   /** SSE 流：复用请求拦截器，读取 data: 行并逐条转成 StreamEvent 推给页面。 */
@@ -342,6 +343,7 @@ export default defineBackground(() => {
 
   /** 立即在当前标签页启动区域框选，识别结果由 captureResult 消息回传。 */
   async function startCapture(mode: CaptureMode): Promise<RuntimeResponse> {
+    cancelActiveCaptureRequest();
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
     if (tab?.id == null) {
       return { ok: false, error: { code: 'NO_TAB', message: '无活动标签页' } };
@@ -362,18 +364,35 @@ export default defineBackground(() => {
     return { ok: true, data: { started: true } };
   }
 
-  /** 接收裁剪后的图片，执行 OCR 或 OCR + 翻译，并把结果写入 storage 通知侧边栏。 */
+  const CAPTURE_REQUEST_TIMEOUT = 180000;
+  let activeCaptureRequest: { controller: AbortController; cancelled: boolean } | null = null;
+  function cancelActiveCaptureRequest(): void {
+    if (!activeCaptureRequest) return;
+    activeCaptureRequest.cancelled = true;
+    activeCaptureRequest.controller.abort();
+    activeCaptureRequest = null;
+  }
+
+  /** 接收裁剪后的图片，执行 OCR、翻译或提示词生成，并把结果写入 storage 通知侧边栏。 */
   async function handleCaptureResult(mode: CaptureMode, image: string): Promise<RuntimeResponse> {
+    cancelActiveCaptureRequest();
+    const controller = new AbortController();
+    const active = { controller, cancelled: false };
+    activeCaptureRequest = active;
     try {
       await saveCaptureResult({ mode, text: '', processing: true });
       const path =
         mode === 'translate' ? '/tools/translate' : mode === 'prompt' ? '/tools/prompt' : '/tools/ocr';
-      const result = (await request(
-        'POST',
+      const result = (await httpRequest({
+        method: 'POST',
         path,
-        mode === 'ocr' ? { image, mode } : { image },
-        120000,
-      )) as { text: string; source_text?: string };
+        body: mode === 'ocr' ? { image, mode } : { image },
+        signal: controller.signal,
+        timeoutMs: CAPTURE_REQUEST_TIMEOUT,
+      })).data as { text: string; source_text?: string };
+      if (active.cancelled) {
+        return { ok: false, error: { code: 'CANCELLED', message: '已取消识别' } };
+      }
       const text =
         result.text ||
         (mode === 'translate'
@@ -384,6 +403,9 @@ export default defineBackground(() => {
       await saveCaptureResult({ mode, text, sourceText: result.source_text });
       return { ok: true };
     } catch (e) {
+      if (active.cancelled) {
+        return { ok: false, error: { code: 'CANCELLED', message: '已取消识别' } };
+      }
       const apiError: ApiError =
         e instanceof HttpError
           ? e.apiError
@@ -394,6 +416,8 @@ export default defineBackground(() => {
       const message = localizeApiError(apiError);
       await saveCaptureResult({ mode, text: '', error: message });
       return { ok: false, error: apiError };
+    } finally {
+      if (activeCaptureRequest === active) activeCaptureRequest = null;
     }
   }
 
@@ -428,6 +452,12 @@ export default defineBackground(() => {
     }
   }
 
+  let activeBrowserPlan: AbortController | null = null;
+  function cancelActiveBrowserPlan(): void {
+    activeBrowserPlan?.abort();
+    activeBrowserPlan = null;
+  }
+
   let activeImageEnhance: { controller: AbortController; cancelled: boolean } | null = null;
   function cancelActiveImageEnhance(): void {
     if (!activeImageEnhance) return;
@@ -437,6 +467,10 @@ export default defineBackground(() => {
   }
 
   browser.runtime.onMessage.addListener((msg: RuntimeRequest) => {
+    if (msg.kind === 'cancelBrowserPlan') {
+      cancelActiveBrowserPlan();
+      return Promise.resolve({ ok: true } satisfies RuntimeResponse);
+    }
     if (msg.kind === 'cancelImageEnhance') {
       cancelActiveImageEnhance();
       return Promise.resolve({ ok: true } satisfies RuntimeResponse);
@@ -603,7 +637,27 @@ export default defineBackground(() => {
     }
 
     if (msg.kind === 'api') {
-      return request(msg.method, msg.path, msg.body)
+      if (msg.path === '/browser/plan') {
+        cancelActiveBrowserPlan();
+        const controller = new AbortController();
+        activeBrowserPlan = controller;
+        return request(msg.method, msg.path, msg.body, msg.timeoutMs, controller.signal)
+          .then((data) => ({ ok: true, data }) satisfies RuntimeResponse)
+          .catch(
+            (e) =>
+              ({
+                ok: false,
+                error: (e.apiError ?? {
+                  code: 'INTERNAL_ERROR',
+                  message: (e as Error).message,
+                }) as ApiError,
+              }) satisfies RuntimeResponse,
+          )
+          .finally(() => {
+            if (activeBrowserPlan === controller) activeBrowserPlan = null;
+          });
+      }
+      return request(msg.method, msg.path, msg.body, msg.timeoutMs)
         .then((data) => ({ ok: true, data }) satisfies RuntimeResponse)
         .catch(
           (e) =>
@@ -656,6 +710,7 @@ export default defineBackground(() => {
     }
 
     if (msg.kind === 'cancelCapture') {
+      cancelActiveCaptureRequest();
       void browser.tabs
         .query({ active: true, currentWindow: true })
         .then(([tab]) => {

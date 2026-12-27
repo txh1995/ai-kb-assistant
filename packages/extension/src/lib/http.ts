@@ -169,27 +169,37 @@ async function runErrorInterceptors(error: HttpError): Promise<HttpError> {
 export async function httpRequest<T = unknown>(config: RequestConfig): Promise<HttpResponse<T>> {
   const prepared = await prepareRequest(config);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), prepared.config.timeoutMs ?? 12000);
+  const external = prepared.config.signal;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, prepared.config.timeoutMs ?? 12000);
+  const onExternalAbort = () => controller.abort();
+  if (external) {
+    if (external.aborted) controller.abort();
+    else external.addEventListener('abort', onExternalAbort, { once: true });
+  }
   let response: Response;
   try {
     response = await fetch(prepared.url, {
       method: prepared.config.method,
       headers: prepared.headers,
       body: prepared.config.body === undefined ? undefined : JSON.stringify(prepared.config.body),
-      signal: prepared.config.signal ?? controller.signal,
+      signal: controller.signal,
     });
   } catch {
-    const timedOut = controller.signal.aborted;
-    throw await runErrorInterceptors(
-      new HttpError({
-        code: timedOut ? 'TIMEOUT' : 'BACKEND_UNAVAILABLE',
-        message: timedOut
-          ? '本地服务响应超时，请确认后端进程正常运行后重试'
-          : '无法连接本地后端，请先启动本地服务后重试',
-      }),
-    );
+    const cancelled = Boolean(external?.aborted) && !timedOut;
+    const code = timedOut ? 'TIMEOUT' : cancelled ? 'CANCELLED' : 'BACKEND_UNAVAILABLE';
+    const message = timedOut
+      ? '本地服务响应超时，请确认后端进程正常运行后重试'
+      : cancelled
+        ? '请求已取消'
+        : '无法连接本地后端，请先启动本地服务后重试';
+    throw await runErrorInterceptors(new HttpError({ code, message }));
   } finally {
     clearTimeout(timer);
+    external?.removeEventListener('abort', onExternalAbort);
   }
 
   const text = await response.text();

@@ -16,6 +16,7 @@ export type RuntimeRequest =
       method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
       path: string;
       body?: unknown;
+      timeoutMs?: number;
     }
   | {
       kind: 'chat';
@@ -39,6 +40,7 @@ export type RuntimeRequest =
   | { kind: 'captureResult'; mode: CaptureMode; image: string }
   | { kind: 'imageEnhanceRequest'; imageUrl: string; filename?: string }
   | { kind: 'cancelImageEnhance' }
+  | { kind: 'cancelBrowserPlan' }
   | { kind: 'translatePageInline' }
   | { kind: 'clearPageTranslations' }
   | {

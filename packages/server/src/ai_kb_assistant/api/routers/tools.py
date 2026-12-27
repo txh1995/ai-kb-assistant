@@ -182,34 +182,53 @@ def _chat_with_fallback(
     providers: Sequence[ProviderRead] | None = None,
     config: AppSettings | None = None,
     json_mode: bool = False,
+    prefer_model: str = "",
 ) -> str:
-    """优先本地 Ollama；不可用时退回设置页配置的官方厂商或环境变量兜底接入。"""
+    """优先使用当前选中的模型；否则先本地 Ollama，再退回官方厂商或环境变量兜底。"""
+    cfg = config if isinstance(config, AppSettings) else get_settings()
+    selected = next(
+        (
+            item
+            for item in providers or []
+            if item.type == "official"
+            and item.baseUrl
+            and prefer_model
+            and item.model == prefer_model
+            and (item.apiKey or cfg.official_api_key)
+        ),
+        None,
+    )
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": text},
     ]
-    ollama_payload: dict[str, Any] = {
-        "model": _local_ollama_model(providers),
-        "stream": False,
-        "messages": messages,
-    }
-    if json_mode:
-        ollama_payload["format"] = "json"
-    try:
-        result = _chat_completion(OLLAMA_CHAT_URL, ollama_payload)
-        if result:
-            return result
-    except (urllib.error.URLError, OSError, ValueError):
-        pass
+    if selected is None:
+        ollama_payload: dict[str, Any] = {
+            "model": _local_ollama_model(providers),
+            "stream": False,
+            "messages": messages,
+        }
+        if json_mode:
+            ollama_payload["format"] = "json"
+        try:
+            result = _chat_completion(OLLAMA_CHAT_URL, ollama_payload)
+            if result:
+                return result
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
 
-    cfg = config if isinstance(config, AppSettings) else get_settings()
     try:
-        base_url, api_key, model = resolve_official_provider(
-            providers or [],
-            cfg.official_api_key,
-            fallback_base_url=cfg.official_base_url,
-            fallback_model=cfg.official_model,
-        )
+        if selected is not None:
+            base_url = selected.baseUrl
+            api_key = selected.apiKey or cfg.official_api_key or ""
+            model = selected.model
+        else:
+            base_url, api_key, model = resolve_official_provider(
+                providers or [],
+                cfg.official_api_key,
+                fallback_base_url=cfg.official_base_url,
+                fallback_model=cfg.official_model,
+            )
     except ValueError:
         raise RuntimeError(
             f"没有可用的{label}模型：本地 Ollama 未启动，且未配置官方模型接入"
@@ -252,8 +271,11 @@ def _generate_prompt(
     text: str,
     providers: Sequence[ProviderRead] | None = None,
     config: AppSettings | None = None,
+    prefer_model: str = "",
 ) -> str:
-    return _chat_with_fallback(PROMPT_SYSTEM, text, "提示词生成", providers, config)
+    return _chat_with_fallback(
+        PROMPT_SYSTEM, text, "提示词生成", providers, config, prefer_model=prefer_model
+    )
 
 
 def _ocr_already_included(description: str, ocr_text: str) -> bool:
@@ -298,11 +320,12 @@ def _is_vision_model(model: str) -> bool:
 def _vision_candidates(
     providers: Sequence[ProviderRead] | None,
     config: AppSettings,
+    prefer_model: str = "",
 ) -> list[tuple[str, str, str]]:
-    """列出所有已配置的视觉调用候选，支持视觉的模型优先，避免卡在纯文本厂商。"""
+    """列出所有已配置的视觉调用候选：当前选中模型优先，其次视觉模型，避免卡在纯文本厂商。"""
     candidates: list[tuple[str, str, str]] = []
     local_model = _local_ollama_model(providers)
-    if local_model and _is_vision_model(local_model):
+    if local_model and (prefer_model == local_model or _is_vision_model(local_model)):
         candidates.append((OLLAMA_CHAT_URL, "", local_model))
 
     official: list[tuple[str, str, str]] = []
@@ -313,7 +336,12 @@ def _vision_candidates(
             official.append((item.baseUrl, item.apiKey or config.official_api_key or "", item.model))
     if config.official_base_url and config.official_api_key and config.official_model:
         official.append((config.official_base_url, config.official_api_key, config.official_model))
-    official.sort(key=lambda item: not _is_vision_model(item[2]))
+    official.sort(
+        key=lambda item: (
+            not (prefer_model and item[2] == prefer_model),
+            not _is_vision_model(item[2]),
+        )
+    )
 
     seen: set[tuple[str, str]] = {(base_url, model) for base_url, _, model in candidates}
     for base_url, api_key, model in official:
@@ -393,10 +421,11 @@ def _vision_completion(
     providers: Sequence[ProviderRead] | None = None,
     config: AppSettings | None = None,
     json_mode: bool = False,
+    prefer_model: str = "",
 ) -> str:
     """按视觉能力依次尝试所有可用模型，返回首个成功结果；全部失败时保留真实原因。"""
     cfg = config if isinstance(config, AppSettings) else get_settings()
-    candidates = _vision_candidates(providers, cfg)
+    candidates = _vision_candidates(providers, cfg, prefer_model=prefer_model)
     if not candidates:
         raise RuntimeError(
             f"没有可用的{label}视觉模型：本地 Ollama 未启动，且未配置官方模型接入"
@@ -421,6 +450,7 @@ def _recognize_image(
     image: str,
     providers: Sequence[ProviderRead] | None = None,
     config: AppSettings | None = None,
+    prefer_model: str = "",
 ) -> str:
     """先让视觉模型识别图片内容，再据此生成提示词。"""
     return _vision_completion(
@@ -430,6 +460,7 @@ def _recognize_image(
         "图片识别",
         providers,
         config,
+        prefer_model=prefer_model,
     )
 
 
@@ -468,9 +499,22 @@ def _official_context(
     db: DBSession | None,
     config: AppSettings | None,
 ) -> tuple[list[ProviderRead], AppSettings]:
-    cfg = config if isinstance(config, AppSettings) else get_settings()
-    providers = load_settings(db, cfg.api_token).general.providers if isinstance(db, DBSession) else []
+    providers, cfg, _model = _official_context_with_model(db, config)
     return providers, cfg
+
+
+def _official_context_with_model(
+    db: DBSession | None,
+    config: AppSettings | None,
+) -> tuple[list[ProviderRead], AppSettings, str]:
+    cfg = config if isinstance(config, AppSettings) else get_settings()
+    if not isinstance(db, DBSession):
+        return [], cfg, ""
+    try:
+        settings = load_settings(db, cfg.api_token)
+        return settings.general.providers, cfg, settings.model.model.strip()
+    except Exception:  # noqa: BLE001 - 设置读取失败时沿用环境变量兜底
+        return [], cfg, ""
 
 
 @router.post("/translate", response_model=TranslateResponse)
@@ -555,18 +599,30 @@ def prompt(
     db: DBSession | None = Depends(get_session),
     config: AppSettings | None = Depends(get_settings),
 ) -> PromptResponse:
-    providers, cfg = _official_context(db, config)
+    providers, cfg, prefer_model = _official_context_with_model(db, config)
     source = ""
     recognition_error = ""
     if payload.image:
+        # 统一转成 data URL，避免视觉识别与 OCR 对同一图片重复下载
+        try:
+            image_data, mime = _load_image_bytes(payload.image)
+            image_data_url = f"data:{mime};base64,{base64.b64encode(image_data).decode('ascii')}"
+        except (ValueError, OSError, urllib.error.URLError) as exc:
+            raise api_error(
+                status.HTTP_400_BAD_REQUEST,
+                "IMAGE_FETCH_FAILED",
+                f"获取截图内容失败：{exc}",
+            ) from exc
         # 先生成/识别图片内容：优先视觉模型识别，无法识别时回退本地 OCR 文字
         try:
-            source = _recognize_image(payload.image, providers, cfg).strip()
+            source = _recognize_image(
+                image_data_url, providers, cfg, prefer_model=prefer_model
+            ).strip()
         except Exception as exc:  # noqa: BLE001 - 视觉模型不可用时回退 OCR，但保留失败原因
             source = ""
             recognition_error = str(exc)
         try:
-            ocr_text = extract_text(payload.image).strip()
+            ocr_text = extract_text(image_data_url).strip()
         except Exception:  # noqa: BLE001 - 无 OCR 时继续使用视觉识别结果
             ocr_text = ""
         if source and ocr_text and not _ocr_already_included(source, ocr_text):
@@ -581,7 +637,7 @@ def prompt(
             message = f"图片内容识别失败：{recognition_error}；且未识别到截图文字"
         raise api_error(status.HTTP_400_BAD_REQUEST, "EMPTY_INPUT", message)
     try:
-        generated = _generate_prompt(source, providers, cfg)
+        generated = _generate_prompt(source, providers, cfg, prefer_model=prefer_model)
     except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
         raise api_error(
             status.HTTP_502_BAD_GATEWAY,

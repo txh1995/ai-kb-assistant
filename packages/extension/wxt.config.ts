@@ -58,6 +58,10 @@ export default defineConfig({
         suggested_key: { default: 'Alt+Shift+T' },
         description: '区域截图翻译',
       },
+      capture_prompt: {
+        suggested_key: { default: 'Alt+Shift+G' },
+        description: '区域截图生成提示词',
+      },
       control_browser: {
         suggested_key: { default: 'Alt+Shift+B' },
         description: '插件控制浏览器模式',

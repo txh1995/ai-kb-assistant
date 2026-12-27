@@ -49,6 +49,7 @@ interface BrowserStepResult {
   error?: string;
   url?: string;
   navigated?: boolean;
+  maybeNavigated?: boolean;
 }
 
 const AGENT_ATTR = 'data-ai-assistant-idx';
@@ -60,12 +61,26 @@ const INTERACTIVE_SELECTOR = [
   'select',
   '[role="button"]',
   '[role="link"]',
+  '[role="combobox"]',
+  '[role="option"]',
+  '[role="menuitem"]',
   '[contenteditable="true"]',
 ].join(',');
 const MAX_ELEMENTS = 80;
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+let browserStepAborted = false;
+function checkBrowserStepAbort(): void {
+  if (browserStepAborted) throw new Error('已停止执行浏览器任务');
+}
+
+/** 可被 browser-abort 中断的等待，避免 ESC/停止后当前步骤仍持续数秒。 */
+async function delay(ms: number): Promise<void> {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    checkBrowserStepAbort();
+    await new Promise((resolve) => setTimeout(resolve, Math.min(100, end - Date.now())));
+  }
+  checkBrowserStepAbort();
 }
 
 function cleanText(value: string | null | undefined, max = 80): string {
@@ -79,15 +94,36 @@ function isVisible(el: Element): boolean {
   return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
 }
 
+function formControlLabel(
+  el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+): string {
+  const aria = el.getAttribute('aria-label') || '';
+  const labelledBy = el.getAttribute('aria-labelledby');
+  const byIds = labelledBy
+    ? labelledBy
+        .split(/\s+/)
+        .map((id) => document.getElementById(id)?.innerText ?? '')
+        .join(' ')
+    : '';
+  const byFor = el.labels?.[0]?.innerText ?? el.closest('label')?.innerText ?? '';
+  return cleanText(aria || byIds || byFor || '');
+}
+
 function elementLabel(el: Element): string {
   const tag = el.tagName.toLowerCase();
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-    return cleanText(
-      el.placeholder || el.getAttribute('aria-label') || el.value || el.getAttribute('name') || '',
-    );
+    const inputType = el instanceof HTMLInputElement ? el.type.toLowerCase() : '';
+    const sensitive = inputType === 'password';
+    const label = formControlLabel(el);
+    const hint = label || el.placeholder || '';
+    // 密码框绝不能把已填值带入页面快照发送给模型
+    if (sensitive) {
+      return cleanText(hint || el.getAttribute('name') || el.getAttribute('title') || '密码输入框');
+    }
+    return cleanText(hint || el.value || el.getAttribute('name') || '');
   }
   if (el instanceof HTMLSelectElement) {
-    return cleanText(el.getAttribute('aria-label') || el.name || '');
+    return cleanText(formControlLabel(el) || el.name || '');
   }
   return (
     cleanText(el instanceof HTMLElement ? el.innerText : el.textContent) ||
@@ -266,28 +302,35 @@ function collectSnapshot(): BrowserPageSnapshot {
 }
 
 function findTarget(target?: string | null, text?: string | null): Element | null {
+  const candidates = Array.from(document.querySelectorAll(INTERACTIVE_SELECTOR)).filter(isVisible);
   if (target) {
     const byIndex = document.querySelector(`[${AGENT_ATTR}="${CSS.escape(target)}"]`);
     if (byIndex) return byIndex;
-    try {
-      const bySelector = document.querySelector(target);
-      if (bySelector) return bySelector;
-    } catch {
-      // 忽略无效选择器，继续按文本匹配
+    // 只在可见可交互元素范围内接受 CSS 选择器，避免命中 body/隐藏元素等造成误操作
+    if (!/^\d+$/.test(target)) {
+      try {
+        const bySelector = document.querySelector(target);
+        if (bySelector && candidates.includes(bySelector)) return bySelector;
+      } catch {
+        // 忽略无效选择器，继续按文本匹配
+      }
     }
   }
-  const needle = cleanText(text);
-  if (!needle) return null;
-  const candidates = Array.from(document.querySelectorAll(INTERACTIVE_SELECTOR)).filter(isVisible);
-  const stripped = needle
-    .replace(/(输入框|文本框|搜索框|搜索栏|框|栏|按钮|链接|菜单|选项)$/u, '')
-    .trim();
-  const variants = stripped && stripped !== needle ? [needle, stripped] : [needle];
-  for (const variant of variants) {
-    const found =
-      candidates.find((el) => elementLabel(el) === variant) ??
-      candidates.find((el) => elementLabel(el).includes(variant));
-    if (found) return found;
+  const needles = Array.from(
+    new Set([cleanText(text), cleanText(target)].filter((item) => item.length > 0)),
+  );
+  for (const needle of needles) {
+    if (/^\d+$/.test(needle)) continue;
+    const stripped = needle
+      .replace(/(输入框|文本框|搜索框|搜索栏|框|栏|按钮|链接|菜单|选项)$/u, '')
+      .trim();
+    const variants = stripped && stripped !== needle ? [needle, stripped] : [needle];
+    for (const variant of variants) {
+      const found =
+        candidates.find((el) => elementLabel(el) === variant) ??
+        candidates.find((el) => elementLabel(el).includes(variant));
+      if (found) return found;
+    }
   }
   return null;
 }
@@ -308,8 +351,11 @@ function isNavigationElement(el: Element): boolean {
   const anchor = el instanceof HTMLAnchorElement ? el : el.closest('a[href]');
   if (anchor instanceof HTMLAnchorElement) {
     const href = anchor.getAttribute('href') ?? '';
+    // target=_blank 或下载链接会打开新标签页/触发下载，不属于当前页跳转
+    if (anchor.hasAttribute('download') || (anchor.target && anchor.target !== '_self')) {
+      return false;
+    }
     if (href && !href.startsWith('#') && !/^javascript:/i.test(href)) return true;
-    if (anchor.target && anchor.target !== '_self') return true;
   }
   const button = el instanceof HTMLButtonElement ? el : el.closest('button');
   if (button && button.type === 'submit' && button.closest('form')) return true;
@@ -320,7 +366,9 @@ function isNavigationElement(el: Element): boolean {
 }
 
 async function executeStep(step: BrowserStep): Promise<BrowserStepResult> {
+  browserStepAborted = false;
   try {
+    checkBrowserStepAbort();
     switch (step.action) {
       case 'click': {
         const target = findTarget(step.target, step.text);
@@ -348,9 +396,9 @@ async function executeStep(step: BrowserStep): Promise<BrowserStepResult> {
           }, 100);
           return {
             ok: true,
-            message: `已点击：${label}（页面即将跳转）`,
+            message: `已点击：${label}（正在检测页面跳转）`,
             url: location.href,
-            navigated: true,
+            maybeNavigated: true,
           };
         }
         await delay(250);
@@ -446,6 +494,7 @@ async function executeStep(step: BrowserStep): Promise<BrowserStepResult> {
         return { ok: true, message: `已悬停在：${elementLabel(target)}`, url: location.href };
       }
       case 'select': {
+        const wanted = (step.value ?? '').trim();
         let target = findTarget(step.target, step.text);
         if (!target && !step.target) {
           const active = document.activeElement;
@@ -454,31 +503,68 @@ async function executeStep(step: BrowserStep): Promise<BrowserStepResult> {
               ? active
               : (Array.from(document.querySelectorAll('select')).find(isVisible) ?? null);
         }
-        if (!(target instanceof HTMLSelectElement)) {
+        if (target instanceof HTMLSelectElement) {
+          const option = Array.from(target.options).find(
+            (item) =>
+              item.value === wanted ||
+              item.textContent?.trim() === wanted ||
+              item.textContent?.trim().toLowerCase() === wanted.toLowerCase() ||
+              item.textContent?.trim().includes(wanted),
+          );
+          if (!option) {
+            return { ok: false, error: `下拉框中未找到选项：${wanted}` };
+          }
+          highlight(target);
+          target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+          await delay(150);
+          target.focus();
+          target.value = option.value;
+          target.dispatchEvent(new Event('input', { bubbles: true }));
+          target.dispatchEvent(new Event('change', { bubbles: true }));
+          await delay(200);
+          return {
+            ok: true,
+            message: `已选择：${option.textContent?.trim() || option.value}`,
+            url: location.href,
+          };
+        }
+        // 自定义下拉组件（div + role=combobox/listbox）：点击触发器后选择选项
+        if (!wanted) return { ok: false, error: '缺少要选择的选项' };
+        const trigger =
+          (target instanceof HTMLElement ? target : null) ??
+          (Array.from(
+            document.querySelectorAll(
+              '[role="combobox"],[aria-haspopup="listbox"],[aria-haspopup="true"]',
+            ),
+          ).find(isVisible) as HTMLElement | undefined) ??
+          null;
+        if (!trigger) {
           return { ok: false, error: `未找到下拉选择框（${step.target ?? step.text ?? '当前页面'}）` };
         }
-        const wanted = (step.value ?? '').trim();
-        const option = Array.from(target.options).find(
-          (item) =>
-            item.value === wanted ||
-            item.textContent?.trim() === wanted ||
-            item.textContent?.trim().toLowerCase() === wanted.toLowerCase() ||
-            item.textContent?.trim().includes(wanted),
-        );
-        if (!option) {
+        highlight(trigger);
+        trigger.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+        await delay(120);
+        trigger.click();
+        await delay(250);
+        const optionCandidates = Array.from(
+          document.querySelectorAll(
+            '[role="option"],[role="menuitem"],[role="listbox"] li,[role="menu"] li',
+          ),
+        ).filter(isVisible);
+        const picked =
+          optionCandidates.find((item) => cleanText(item.textContent ?? '') === wanted) ??
+          optionCandidates.find((item) => cleanText(item.textContent ?? '').includes(wanted)) ??
+          null;
+        if (!picked) {
           return { ok: false, error: `下拉框中未找到选项：${wanted}` };
         }
-        highlight(target);
-        target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
-        await delay(150);
-        target.focus();
-        target.value = option.value;
-        target.dispatchEvent(new Event('input', { bubbles: true }));
-        target.dispatchEvent(new Event('change', { bubbles: true }));
+        highlight(picked);
+        if (picked instanceof HTMLElement) picked.click();
+        else picked.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
         await delay(200);
         return {
           ok: true,
-          message: `已选择：${option.textContent?.trim() || option.value}`,
+          message: `已选择：${cleanText(picked.textContent ?? '') || wanted}`,
           url: location.href,
         };
       }
@@ -1083,6 +1169,10 @@ export default defineContentScript({
         const step = (message as { step?: BrowserStep }).step;
         if (!step) return Promise.resolve({ ok: false, error: '缺少执行步骤' });
         return executeStep(step);
+      }
+      if (type === 'browser-abort') {
+        browserStepAborted = true;
+        return Promise.resolve({ ok: true });
       }
       return undefined;
     });

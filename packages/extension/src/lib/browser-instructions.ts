@@ -2,6 +2,60 @@ import type { BrowserStep } from './browser-agent';
 
 const SPLIT_PATTERN =
   /(?:\r?\n+|；|;|然后|接着|并且|并(?=\s*(?:点击|单击|点一下|点|按|输入|填写|填入|选择|选中|悬停|移到|回车|滚动|滑动|下滑|上滑|打开|访问|前往|返回|等待|提取|获取|读取)))/u;
+const SPLIT_RE = new RegExp(SPLIT_PATTERN.source, 'gu');
+const QUOTE_PAIRS: Record<string, string> = {
+  '"': '"',
+  "'": "'",
+  '「': '」',
+  '“': '”',
+  '《': '》',
+};
+const KEY_ALIASES = new Set([
+  '回车', '回车键', '换行', '确定', '空格', '空格键', '上', '下', '左', '右',
+  '退格', '退格键', '删除', '删除键', '制表',
+]);
+const KEY_NAMES = new Set([
+  'enter', 'tab', 'escape', 'esc', 'backspace', 'delete', 'space', 'home', 'end',
+  'pageup', 'pagedown', 'insert', 'up', 'down', 'left', 'right', 'arrowup',
+  'arrowdown', 'arrowleft', 'arrowright', 'ctrl', 'control', 'shift', 'alt', 'meta',
+]);
+
+/** 判断文本是否像单个按键，避免把「按登录按钮」误判成按键操作。 */
+function isKnownKey(value: string): boolean {
+  if (KEY_ALIASES.has(value)) return true;
+  if (value.length === 1) return /[\w\s]/.test(value);
+  const lowered = value.toLowerCase();
+  return KEY_NAMES.has(lowered) || /^f(?:[1-9]|1[0-2])$/.test(lowered);
+}
+
+/** 按动作连接词切分步骤，忽略引号内的「并」「然后」等字样。 */
+function splitInstructions(input: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let quoteEnd = '';
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (quoteEnd) {
+      if (ch === quoteEnd) quoteEnd = '';
+      continue;
+    }
+    if (QUOTE_PAIRS[ch]) {
+      quoteEnd = QUOTE_PAIRS[ch];
+      continue;
+    }
+    SPLIT_RE.lastIndex = i;
+    const match = SPLIT_RE.exec(input);
+    if (match && match.index === i) {
+      const segment = input.slice(start, i);
+      if (segment.trim()) parts.push(segment);
+      start = i + match[0].length;
+      i = start - 1;
+    }
+  }
+  const tail = input.slice(start);
+  if (tail.trim()) parts.push(tail);
+  return parts;
+}
 
 function cleanSegment(value: string): string {
   return value
@@ -35,8 +89,10 @@ function parseSegment(raw: string): BrowserStep | null {
     const key = pressMatch[1]
       .trim()
       .replace(/^["'“”「」]+|["'“”「」]+$/gu, '');
-    if (!key) return null;
-    return { action: 'press', value: key, reason: `按下按键：${key}` };
+    // 不是按键名时继续向下匹配「按 XXX」的点击写法
+    if (key && isKnownKey(key)) {
+      return { action: 'press', value: key, reason: `按下按键：${key}` };
+    }
   }
 
   const hoverMatch = /^(?:悬停|移到|移动到|指到)(?:在|到)?\s*(.+)$/u.exec(segment);
@@ -130,8 +186,7 @@ function parseSegment(raw: string): BrowserStep | null {
 
 /** 把用户输入的直接操作步骤解析为可执行动作；包含无法识别的描述时返回 null 交给模型规划。 */
 export function parseBrowserInstructions(input: string): BrowserStep[] | null {
-  const segments = input
-    .split(SPLIT_PATTERN)
+  const segments = splitInstructions(input)
     .map((item) => item.trim())
     .filter(Boolean);
   if (!segments.length || segments.length > 12) return null;

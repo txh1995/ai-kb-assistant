@@ -50,6 +50,7 @@ interface BrowserStepResult {
   error?: string;
   url?: string;
   navigated?: boolean;
+  maybeNavigated?: boolean;
 }
 
 function isSupportedUrl(url?: string): boolean {
@@ -87,8 +88,57 @@ export async function getActiveTabId(): Promise<number> {
   return tab.id;
 }
 
+export async function getActiveTabInfo(): Promise<{ tabId: number; url: string }> {
+  const tab = await getActiveTab();
+  return { tabId: tab.id, url: tab.url };
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 监听点击后标签页是否真的发生 URL 变化或整页刷新，排除 SPA 阻止默认跳转的情况。 */
+export async function waitForTabNavigation(
+  tabId: number,
+  previousUrl: string,
+  timeoutMs = 1500,
+): Promise<{ navigated: boolean; url: string }> {
+  return new Promise((resolve) => {
+    let navigated = false;
+    let latestUrl = previousUrl;
+    let settled = false;
+    const onUpdated = (
+      updatedTabId: number,
+      changeInfo: { url?: string; status?: string },
+    ) => {
+      if (updatedTabId !== tabId) return;
+      if (changeInfo.url) {
+        latestUrl = changeInfo.url;
+        if (changeInfo.url !== previousUrl) navigated = true;
+      }
+      if (changeInfo.status === 'loading') navigated = true;
+      if (navigated && changeInfo.status === 'complete') finish();
+    };
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      browser.tabs.onUpdated.removeListener(onUpdated);
+      clearTimeout(timer);
+      resolve({ navigated, url: latestUrl });
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    browser.tabs.onUpdated.addListener(onUpdated);
+    void browser.tabs
+      .get(tabId)
+      .then((tab) => {
+        if (tab?.url && tab.url !== previousUrl) {
+          navigated = true;
+          latestUrl = tab.url;
+        }
+        if (tab?.status === 'loading') navigated = true;
+      })
+      .catch(() => undefined);
+  });
 }
 
 /** 等待跳转/刷新后的页面加载完成，再继续执行后续步骤。 */
@@ -119,15 +169,25 @@ export async function snapshotActiveTab(): Promise<{
   snapshot: BrowserPageSnapshot;
 }> {
   const tab = await getActiveTab();
+  return { tabId: tab.id, snapshot: await snapshotTab(tab.id) };
+}
+
+/** 读取指定标签页快照，避免任务期间用户切换标签页导致读到错误页面。 */
+export async function snapshotTab(tabId: number): Promise<BrowserPageSnapshot> {
+  const tab = await browser.tabs.get(tabId).catch(() => null);
+  if (!tab) throw new Error('目标标签页已关闭，无法继续执行浏览器任务');
+  if (!isSupportedUrl(tab.url)) {
+    throw new Error('当前页面不支持浏览器控制，请切换到普通网页（http/https/file）后重试');
+  }
   const response = await sendToTab<{
     ok: boolean;
     data?: BrowserPageSnapshot;
     error?: string;
-  }>(tab.id, { type: 'browser-snapshot' });
+  }>(tabId, { type: 'browser-snapshot' });
   if (!response?.ok || !response.data) {
     throw new Error(response?.error ?? '读取当前页面信息失败');
   }
-  return { tabId: tab.id, snapshot: response.data };
+  return response.data;
 }
 
 export async function getActivePageText(): Promise<{
@@ -156,6 +216,10 @@ export async function startImagePicker(): Promise<void> {
   if (response?.ok === false) {
     throw new Error(response.error ?? '无法在当前页面启动图片选择，请刷新页面后重试');
   }
+}
+
+export async function abortBrowserStep(tabId: number): Promise<void> {
+  await sendToTab(tabId, { type: 'browser-abort' }).catch(() => undefined);
 }
 
 export async function executeBrowserStep(

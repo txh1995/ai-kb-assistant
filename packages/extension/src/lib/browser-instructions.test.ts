@@ -33,4 +33,17 @@ describe('parseBrowserInstructions', () => {
   it('无法识别为直接指令时交给模型规划', () => {
     expect(parseBrowserInstructions('帮我总结一下这个页面并找找报名时间')).toBeNull();
   });
+
+  it('引号内的连接词不会被误拆成多步', () => {
+    const steps = parseBrowserInstructions('在搜索框输入「报名并缴费」并点击搜索');
+    expect(steps?.map((step) => step.action)).toEqual(['input', 'click']);
+    expect(steps?.[0]).toMatchObject({ action: 'input', value: '报名并缴费' });
+  });
+
+  it('「按XXX」不是按键时按点击解析', () => {
+    const clickSteps = parseBrowserInstructions('按登录按钮');
+    expect(clickSteps?.[0]).toMatchObject({ action: 'click', text: '登录按钮' });
+    const pressSteps = parseBrowserInstructions('按 Tab');
+    expect(pressSteps?.[0]).toMatchObject({ action: 'press', value: 'Tab' });
+  });
 });

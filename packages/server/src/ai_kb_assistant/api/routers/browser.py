@@ -23,6 +23,39 @@ PLAN_TIMEOUT = 60
 MAX_PROMPT_TEXT = 2500
 MAX_PROMPT_ELEMENTS = 60
 MAX_STEPS = 10
+ALLOWED_ACTIONS = {
+    "click",
+    "input",
+    "select",
+    "hover",
+    "press",
+    "scroll",
+    "navigate",
+    "back",
+    "wait",
+    "extract",
+}
+
+
+def _filter_unknown_steps(data: dict[str, Any]) -> int:
+    """过滤模型输出的未知动作，避免单个不支持动作导致整份计划解析失败。"""
+    raw_steps = data.get("steps")
+    if not isinstance(raw_steps, list):
+        return 0
+    kept: list[dict[str, Any]] = []
+    dropped = 0
+    for item in raw_steps:
+        if not isinstance(item, dict):
+            dropped += 1
+            continue
+        action = str(item.get("action") or "").strip().lower()
+        if action not in ALLOWED_ACTIONS:
+            dropped += 1
+            continue
+        item["action"] = action
+        kept.append(item)
+    data["steps"] = kept
+    return dropped
 
 _SENSITIVE_KEYWORDS = (
     "支付",
@@ -153,9 +186,18 @@ def plan_browser_task(
     settings = load_settings(db, config.api_token)
     providers = settings.general.providers
     chosen = next((p for p in providers if p.model == payload.model), None) if payload.model else None
+    if chosen is None and payload.provider:
+        chosen = next((p for p in providers if p.type == payload.provider), None)
+    if chosen is None and providers:
+        chosen = providers[0]
     if chosen is None:
-        chosen = next((p for p in providers if p.type == payload.provider), None) or providers[0]
-    model = payload.model or chosen.model or settings.model.model
+        raise api_error(
+            status.HTTP_502_BAD_GATEWAY,
+            "BROWSER_PLAN_UNAVAILABLE",
+            "未配置可用的模型接入，请先在设置页完成模型配置",
+        )
+    # 以实际匹配到的厂商模型为准，避免把旧模型名发到不兼容的厂商
+    model = chosen.model or settings.model.model
     base_url = chosen.baseUrl.rstrip("/")
     api_key = chosen.apiKey or (config.official_api_key if chosen.type == "official" else "ollama")
     if not base_url or (chosen.type == "official" and not api_key):
@@ -195,7 +237,28 @@ def plan_browser_task(
             else:
                 raise
         data = _extract_json(content)
+        dropped = _filter_unknown_steps(data)
         plan = BrowserPlanRead.model_validate(data)
+        if dropped and plan.summary:
+            plan.summary = f"{plan.summary}（已跳过 {dropped} 个不支持的操作）"
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        reason = raw[:200]
+        try:
+            body = json.loads(raw)
+            error = body.get("error") if isinstance(body, dict) else None
+            if isinstance(error, dict) and isinstance(error.get("message"), str):
+                reason = error["message"][:160]
+            elif isinstance(body, dict) and isinstance(body.get("message"), str):
+                reason = body["message"][:160]
+        except ValueError:
+            pass
+        raise api_error(
+            status.HTTP_502_BAD_GATEWAY,
+            "BROWSER_PLAN_UNAVAILABLE",
+            f"模型调用失败（HTTP {exc.code}）：{reason or '请检查模型接入配置'}",
+            raw[:400],
+        ) from exc
     except urllib.error.URLError as exc:
         raise api_error(
             status.HTTP_502_BAD_GATEWAY,
@@ -214,5 +277,9 @@ def plan_browser_task(
     for step in plan.steps:
         _mark_sensitive(step, elements_by_index.get(step.target or "", ""))
     if not plan.summary and not plan.steps:
-        plan.summary = "模型未能规划出可执行的浏览器操作，请补充更具体的任务描述"
+        plan.summary = (
+            "模型返回的操作均不受支持，请换一种描述后重试"
+            if dropped
+            else "模型未能规划出可执行的浏览器操作，请补充更具体的任务描述"
+        )
     return plan

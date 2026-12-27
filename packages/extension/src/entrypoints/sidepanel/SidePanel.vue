@@ -12,10 +12,13 @@ import { api } from '../../lib/api';
 import { startShortcutListener, type ShortcutBinding } from '../../lib/shortcut-listener';
 import { callBackground, streamChat, type CaptureMode } from '../../lib/messaging';
 import {
+  abortBrowserStep,
   executeBrowserStep,
-  getActiveTabId,
+  getActiveTabInfo,
   snapshotActiveTab,
+  snapshotTab,
   startImagePicker,
+  waitForTabNavigation,
   waitForTabReady,
   type BrowserStep,
 } from '../../lib/browser-agent';
@@ -114,6 +117,9 @@ const browserTaskStatusText = computed(() => {
   return browserTask.value ? map[browserTask.value.status] : '';
 });
 let browserTaskToken = 0;
+let browserActiveTabId: number | null = null;
+let browserTaskOriginal = '';
+const browserCanResume = ref(false);
 let browserConfirmResolve: ((approved: boolean) => void) | null = null;
 const SENSITIVE_WORDS = [
   '支付',
@@ -236,7 +242,7 @@ function setCaptureProcessing(active: boolean) {
     captureProcessingTimer = setTimeout(() => {
       setCaptureProcessing(false);
       showCaptureError('识别超时，请确认本地后端已启动后重试');
-    }, 90000);
+    }, 200000);
   }
 }
 
@@ -658,8 +664,13 @@ async function ensureSession(firstMessage?: string): Promise<string> {
   return session.id;
 }
 
-function isSensitiveStep(step: BrowserStep): boolean {
+function isSensitiveStep(step: BrowserStep, prevStep?: BrowserStep): boolean {
   if (step.sensitive) return true;
+  // 回车可能提交表单，需确认；紧跟在搜索框输入后的回车可直接执行
+  if (step.action === 'press' && /^(?:Enter|回车)$/i.test((step.value ?? '').trim())) {
+    const context = `${prevStep?.target ?? ''} ${prevStep?.text ?? ''} ${prevStep?.reason ?? ''}`;
+    return !/搜索|查找|查询|search/i.test(context);
+  }
   const text = `${step.reason ?? ''} ${step.text ?? ''} ${step.value ?? ''} ${step.url ?? ''}`;
   return SENSITIVE_WORDS.some((word) => text.includes(word));
 }
@@ -701,6 +712,8 @@ function confirmBrowserStep(approved: boolean) {
 function failBrowserTask(message: string) {
   browserTask.value = null;
   browserError.value = message;
+  browserActiveTabId = null;
+  browserCanResume.value = false;
 }
 
 function closeBrowserTask() {
@@ -711,6 +724,11 @@ function closeBrowserTask() {
 
 function stopBrowserTask() {
   browserTaskToken += 1;
+  browserCanResume.value = false;
+  const tabId = browserActiveTabId;
+  browserActiveTabId = null;
+  if (tabId != null) void abortBrowserStep(tabId);
+  void callBackground({ kind: 'cancelBrowserPlan' }).catch(() => undefined);
   const resolve = browserConfirmResolve;
   browserConfirmResolve = null;
   resolve?.(false);
@@ -726,13 +744,48 @@ function stopBrowserTask() {
   task.message = '已停止执行浏览器任务';
 }
 
-async function runBrowserTask() {
-  const content = input.value.trim();
+/** 页面跳转后重新采集任务标签页快照并规划剩余步骤，避免旧页面的元素编号失效。 */
+async function replanBrowserSteps(
+  originalTask: string,
+  completedSteps: BrowserTaskStep[],
+  tabId: number,
+  extracted: string,
+): Promise<{ steps: BrowserStep[]; summary: string } | null> {
+  try {
+    const snapshot = await snapshotTab(tabId);
+    const settings = await getSettings();
+    applyActiveSettings(settings);
+    const doneText = completedSteps
+      .map((step, index) => {
+        const status = step.status === 'done' ? '已完成' : step.status;
+        const detail = step.message ? ` - ${step.message.slice(0, 120)}` : '';
+        return `${index + 1}. ${step.reason || browserStepLabel(step)}（${status}）${detail}`;
+      })
+      .join('\n');
+    const extractedText = extracted ? `\n\n已提取内容：\n${extracted.slice(0, 1200)}` : '';
+    const plan = await api.browserPlan({
+      task: `原始任务：${originalTask}\n\n已完成步骤：\n${doneText}${extractedText}\n\n请基于当前页面继续完成剩余任务，不要重复已完成的操作，只输出剩余步骤。`,
+      page: snapshot,
+      model: settings.general.providers.some((p) => p.model === settings.model.model)
+        ? settings.model.model
+        : '',
+      provider: activeProvider.value ?? settings.general.providers[0]?.type,
+    });
+    return { steps: plan.steps ?? [], summary: plan.summary || '' };
+  } catch {
+    return null;
+  }
+}
+
+async function runBrowserTask(textOverride?: string) {
+  const content = (textOverride ?? input.value).trim();
   if (!content || browserTaskRunning.value) return;
+  browserTaskOriginal = content;
+  browserCanResume.value = false;
   const token = ++browserTaskToken;
   error.value = '';
   browserError.value = '';
-  input.value = '';
+  if (!textOverride) input.value = '';
   const task = reactive<BrowserTask>({
     summary: '',
     steps: [],
@@ -750,7 +803,10 @@ async function runBrowserTask() {
     let pageUrl = '';
     if (directSteps) {
       // 直接按用户输入的操作步骤执行，不依赖模型规划
-      tabId = await getActiveTabId();
+      const activeInfo = await getActiveTabInfo();
+      if (token !== browserTaskToken) return;
+      tabId = activeInfo.tabId;
+      pageUrl = activeInfo.url;
       steps = directSteps;
       summary = `已按输入步骤直接执行（共 ${directSteps.length} 步）`;
     } else {
@@ -763,7 +819,9 @@ async function runBrowserTask() {
       const plan = await api.browserPlan({
         task: content,
         page: snapshotResult.snapshot,
-        model: settings.model.model || activeModel.value,
+        model: settings.general.providers.some((p) => p.model === settings.model.model)
+          ? settings.model.model
+          : '',
         provider: activeProvider.value ?? settings.general.providers[0]?.type,
       });
       if (token !== browserTaskToken) return;
@@ -776,6 +834,7 @@ async function runBrowserTask() {
       status: 'pending' as const,
       message: '',
     }));
+    browserActiveTabId = tabId;
     if (!task.steps.length) {
       task.status = 'done';
       task.message = summary || '模型未返回可执行步骤，请补充更具体的任务描述';
@@ -786,10 +845,11 @@ async function runBrowserTask() {
     task.message = `共 ${task.steps.length} 步，开始执行`;
 
     let extracted = '';
+    let replanCount = 0;
     for (let i = 0; i < task.steps.length; i += 1) {
       if (token !== browserTaskToken) return;
       const step = task.steps[i];
-      if (isSensitiveStep(step)) {
+      if (isSensitiveStep(step, i > 0 ? task.steps[i - 1] : undefined)) {
         step.status = 'confirm';
         task.status = 'confirm';
         task.message = `第 ${i + 1} 步涉及敏感操作，请确认后继续`;
@@ -825,27 +885,93 @@ async function runBrowserTask() {
       }
       step.status = 'done';
       step.message = result.message ?? '完成';
-      if (result.text) extracted = result.text;
+      if (result.text) extracted = extracted ? `${extracted}\n\n${result.text}` : result.text;
 
-      const isNavigation =
-        Boolean(result.navigated) ||
-        step.action === 'navigate' ||
-        step.action === 'back' ||
-        (step.action === 'click' && !!result.url && result.url !== pageUrl);
+      const explicitNavigation = step.action === 'navigate' || step.action === 'back';
+      let isNavigation = Boolean(result.navigated) || explicitNavigation;
+      let destination = result.url || '';
+      if (!isNavigation && step.action === 'click' && result.maybeNavigated) {
+        // 点击后等待真实的 URL 变化或整页刷新，避免把 SPA 的 preventDefault 误判成跳转
+        const detection = await waitForTabNavigation(tabId, pageUrl);
+        if (token !== browserTaskToken) return;
+        if (detection.navigated) {
+          isNavigation = true;
+          destination = detection.url || destination;
+        }
+      }
       if (isNavigation) {
         if (token !== browserTaskToken) return;
         const ready = await waitForTabReady(tabId, pageUrl);
         if (token !== browserTaskToken) return;
-        pageUrl = ready.url || result.url || pageUrl;
+        pageUrl = ready.url || destination || pageUrl;
+        if (i + 1 < task.steps.length) {
+          if (replanCount >= 2) {
+            for (let j = i + 1; j < task.steps.length; j += 1) {
+              task.steps[j].status = 'skipped';
+              task.steps[j].message = '页面多次变化，已超出自动重规划次数';
+            }
+            task.status = 'cancelled';
+            task.message = '页面多次跳转，已停止后续步骤，可点击下方按钮重新规划继续';
+            browserCanResume.value = true;
+            await scrollToBottom();
+            return;
+          }
+          replanCount += 1;
+          const replanned = await replanBrowserSteps(
+            content,
+            task.steps.slice(0, i + 1),
+            tabId,
+            extracted,
+          );
+          if (token !== browserTaskToken) return;
+          if (replanned === null) {
+            for (let j = i + 1; j < task.steps.length; j += 1) {
+              task.steps[j].status = 'skipped';
+              task.steps[j].message = '页面已变化，无法重新规划';
+            }
+            task.status = 'cancelled';
+            task.message = '页面已变化且重新规划失败，已停止后续步骤，请重新发起任务';
+            await scrollToBottom();
+            return;
+          }
+          if (!replanned.steps.length) {
+            task.steps.splice(i + 1, task.steps.length - i - 1);
+            task.status = 'done';
+            task.message = replanned.summary || '页面已变化，当前页面无更多可执行步骤';
+            browserActiveTabId = null;
+            await scrollToBottom();
+            return;
+          }
+          task.steps.splice(
+            i + 1,
+            task.steps.length - i - 1,
+            ...replanned.steps.map((step) => ({
+              ...step,
+              status: 'pending' as const,
+              message: '',
+            })),
+          );
+          task.message = `页面已变化，已重新规划剩余 ${replanned.steps.length} 步`;
+          await scrollToBottom();
+        }
       }
     }
     task.status = 'done';
     task.message = extracted ? `任务已完成，提取内容：\n${extracted}` : '任务已完成';
+    browserActiveTabId = null;
+    browserCanResume.value = false;
     await scrollToBottom();
   } catch (e) {
     if (token !== browserTaskToken) return;
     failBrowserTask((e as Error).message || '浏览器任务执行失败，请稍后重试');
   }
+}
+
+/** 重规划次数用尽后，按当前页面重新规划并继续原任务。 */
+function resumeBrowserTask() {
+  if (!browserTaskOriginal) return;
+  browserCanResume.value = false;
+  void runBrowserTask(browserTaskOriginal);
 }
 
 function handleSend() {
@@ -1284,6 +1410,11 @@ function onGlobalKeydown(event: KeyboardEvent) {
                 >
                   {{ browserTask.message }}
                 </p>
+                <div v-if="browserCanResume && browserTask.status === 'cancelled'" class="browser-confirm-actions">
+                  <button type="button" class="primary-btn" @click="resumeBrowserTask">
+                    重新规划并继续
+                  </button>
+                </div>
               </div>
             </div>
 
