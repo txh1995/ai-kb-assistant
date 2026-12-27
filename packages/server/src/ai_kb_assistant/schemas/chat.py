@@ -42,6 +42,10 @@ class BrowserElement(BaseModel):
     text: str = ""
     type: str = ""
     href: str | None = None
+    checked: bool | None = None
+    selected: str | None = None
+    disabled: bool | None = None
+    expanded: bool | None = None
 
 
 class BrowserPageSnapshot(BaseModel):

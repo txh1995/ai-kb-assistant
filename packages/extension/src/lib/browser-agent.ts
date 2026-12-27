@@ -227,6 +227,10 @@ export async function abortBrowserStep(tabId: number): Promise<void> {
   await sendToTab(tabId, { type: 'browser-abort' }).catch(() => undefined);
 }
 
+export async function clearPageMarks(tabId: number): Promise<void> {
+  await sendToTab(tabId, { type: 'browser-clear' }).catch(() => undefined);
+}
+
 export async function executeBrowserStep(
   tabId: number,
   step: BrowserStep,

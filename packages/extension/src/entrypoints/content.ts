@@ -33,6 +33,17 @@ interface BrowserElementInfo {
   text: string;
   type?: string;
   href?: string;
+  checked?: boolean;
+  selected?: string;
+  disabled?: boolean;
+  expanded?: boolean;
+}
+
+let snapshotElements = new Map<string, { element: Element; label: string }>();
+
+function clearSnapshotMarks(): void {
+  document.querySelectorAll(`[${AGENT_ATTR}]`).forEach((el) => el.removeAttribute(AGENT_ATTR));
+  snapshotElements = new Map();
 }
 
 interface BrowserPageSnapshot {
@@ -294,20 +305,32 @@ function applyPageTranslations(translations: string[], offset = 0): void {
 }
 
 function collectSnapshot(): BrowserPageSnapshot {
-  document.querySelectorAll(`[${AGENT_ATTR}]`).forEach((el) => el.removeAttribute(AGENT_ATTR));
+  clearSnapshotMarks();
   const elements: BrowserElementInfo[] = [];
   for (const el of Array.from(document.querySelectorAll(INTERACTIVE_SELECTOR))) {
     if (elements.length >= MAX_ELEMENTS) break;
     if (!isVisible(el)) continue;
     const index = elements.length;
     el.setAttribute(AGENT_ATTR, String(index));
-    elements.push({
+    const label = elementLabel(el);
+    snapshotElements.set(String(index), { element: el, label });
+    const info: BrowserElementInfo = {
       index,
       tag: el.tagName.toLowerCase(),
       type: el.getAttribute('type') || el.getAttribute('role') || '',
-      text: elementLabel(el),
-      href: el instanceof HTMLAnchorElement ? el.href.slice(0, 160) : undefined,
-    });
+      text: label,
+    };
+    if (el instanceof HTMLAnchorElement) info.href = el.href.slice(0, 160);
+    if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) {
+      info.checked = el.checked;
+    }
+    if (el instanceof HTMLSelectElement) {
+      const current = el.selectedOptions?.[0]?.textContent?.trim() || el.value;
+      if (current) info.selected = cleanText(current, 60);
+    }
+    if (el.matches('[disabled], [aria-disabled="true"]')) info.disabled = true;
+    if (el.getAttribute('aria-expanded') === 'true') info.expanded = true;
+    elements.push(info);
   }
   return {
     url: location.href,
@@ -317,19 +340,44 @@ function collectSnapshot(): BrowserPageSnapshot {
   };
 }
 
-function findTarget(target?: string | null, text?: string | null): Element | null {
+function matchByText(needle: string): Element | null {
+  if (!needle) return null;
+  const stripped = needle
+    .replace(/(输入框|文本框|搜索框|搜索栏|框|栏|按钮|链接|菜单|选项)$/u, '')
+    .trim();
+  const variants = stripped && stripped !== needle ? [needle, stripped] : [needle];
   const candidates = Array.from(document.querySelectorAll(INTERACTIVE_SELECTOR)).filter(isVisible);
+  for (const variant of variants) {
+    const exact = candidates.find((el) => elementLabel(el) === variant);
+    if (exact) return exact;
+    const partial = candidates.find((el) => elementLabel(el).includes(variant));
+    if (partial) return partial;
+  }
+  return null;
+}
+
+function findTarget(target?: string | null, text?: string | null): Element | null {
   if (target) {
-    const byIndex = document.querySelector(`[${AGENT_ATTR}="${CSS.escape(target)}"]`);
-    if (byIndex) return byIndex;
-    // 只在可见可交互元素范围内接受 CSS 选择器，避免命中 body/隐藏元素等造成误操作
-    if (!/^\d+$/.test(target)) {
+    if (/^\d+$/.test(target)) {
+      const tracked = snapshotElements.get(target);
+      if (tracked) {
+        if (tracked.element.isConnected && isVisible(tracked.element)) {
+          return tracked.element;
+        }
+        // 采集后元素被替换：按采集时的标签或步骤文本重新定位，找不到就失败由上层恢复
+        return matchByText(cleanText(text) || tracked.label);
+      }
+      const byIndex = document.querySelector(`[${AGENT_ATTR}="${CSS.escape(target)}"]`);
+      if (byIndex) return byIndex;
+    } else {
+      // 只在可见可交互元素范围内接受 CSS 选择器，避免命中 body/隐藏元素等造成误操作
       try {
         const bySelector = document.querySelector(target);
         if (
           bySelector &&
           isVisible(bySelector) &&
-          (candidates.includes(bySelector) || isClickableElement(bySelector))
+          (Array.from(document.querySelectorAll(INTERACTIVE_SELECTOR)).includes(bySelector) ||
+            isClickableElement(bySelector))
         ) {
           return bySelector;
         }
@@ -338,21 +386,13 @@ function findTarget(target?: string | null, text?: string | null): Element | nul
       }
     }
   }
-  const needles = Array.from(
-    new Set([cleanText(text), cleanText(target)].filter((item) => item.length > 0)),
-  );
+  // 数字 target 是快照编号，不应当作文字去匹配；文字本身允许是纯数字（如「点击 2024」）
+  const rawNeedles = [cleanText(text)];
+  if (target && !/^\d+$/.test(target)) rawNeedles.push(cleanText(target));
+  const needles = Array.from(new Set(rawNeedles.filter((item) => item.length > 0)));
   for (const needle of needles) {
-    if (/^\d+$/.test(needle)) continue;
-    const stripped = needle
-      .replace(/(输入框|文本框|搜索框|搜索栏|框|栏|按钮|链接|菜单|选项)$/u, '')
-      .trim();
-    const variants = stripped && stripped !== needle ? [needle, stripped] : [needle];
-    for (const variant of variants) {
-      const found =
-        candidates.find((el) => elementLabel(el) === variant) ??
-        candidates.find((el) => elementLabel(el).includes(variant));
-      if (found) return found;
-    }
+    const found = matchByText(needle);
+    if (found) return found;
   }
   return null;
 }
@@ -1358,6 +1398,10 @@ export default defineContentScript({
       }
       if (type === 'browser-abort') {
         browserStepAborted = true;
+        return Promise.resolve({ ok: true });
+      }
+      if (type === 'browser-clear') {
+        clearSnapshotMarks();
         return Promise.resolve({ ok: true });
       }
       return undefined;

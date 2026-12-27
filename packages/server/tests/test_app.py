@@ -1852,6 +1852,30 @@ class BrowserPlanTestCase(unittest.TestCase):
         self.assertEqual(plan.steps[0].action, "click")
         self.assertIn("已跳过 1 个不支持的操作", plan.summary)
 
+    def test_build_prompt_includes_element_state_and_step_limit(self) -> None:
+        payload = BrowserPlanRequest(
+            task="勾选同意协议",
+            page=BrowserPageSnapshot(
+                url="https://example.com",
+                title="示例",
+                text="",
+                elements=[
+                    BrowserElement(
+                        index=0, tag="input", type="checkbox", text="同意协议", checked=False
+                    ),
+                    BrowserElement(index=1, tag="select", text="城市", selected="北京"),
+                    BrowserElement(index=2, tag="button", text="提交", disabled=True),
+                    BrowserElement(index=3, tag="button", text="展开菜单", expanded=True),
+                ],
+            ),
+        )
+        system, user = browser_router._build_prompt(payload)
+        self.assertIn("未勾选", user)
+        self.assertIn("当前值=北京", user)
+        self.assertIn("已禁用", user)
+        self.assertIn("已展开", user)
+        self.assertIn(f"不超过 {browser_router.MAX_STEPS} 步", system)
+
     def test_plan_handles_non_list_steps(self) -> None:
         content = json.dumps({"summary": "说明", "steps": "invalid"}, ensure_ascii=False)
         with patch.object(browser_router, "_complete", return_value=content):

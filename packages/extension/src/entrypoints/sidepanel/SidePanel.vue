@@ -13,6 +13,7 @@ import { startShortcutListener, type ShortcutBinding } from '../../lib/shortcut-
 import { callBackground, streamChat, type CaptureMode } from '../../lib/messaging';
 import {
   abortBrowserStep,
+  clearPageMarks,
   executeBrowserStep,
   getActiveTabInfo,
   snapshotActiveTab,
@@ -661,6 +662,7 @@ const browserTaskController = new BrowserTaskController({
   snapshotTab,
   executeBrowserStep,
   abortBrowserStep,
+  clearPageMarks,
   waitForTabNavigation,
   waitForTabReady,
   plan: async (task, snapshot) => {

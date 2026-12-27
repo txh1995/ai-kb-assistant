@@ -30,6 +30,7 @@ function createDeps(overrides: Partial<BrowserTaskDeps> = {}) {
       message: '完成',
     }),
     abortBrowserStep: async () => undefined,
+    clearPageMarks: async () => undefined,
     waitForTabNavigation: async (_tabId: number, url: string) => ({
       navigated: false,
       url,
@@ -199,6 +200,66 @@ describe('BrowserTaskController', () => {
     expect(last.status).toBe('failed');
     expect(last.steps[0].status).toBe('failed');
     expect(last.error).toContain('消息通道异常');
+  });
+
+  it('直接指令步骤失败后会重试一次并成功', async () => {
+    let attempts = 0;
+    const { deps, states } = createDeps({
+      executeBrowserStep: async (): Promise<BrowserStepResult> => {
+        attempts += 1;
+        return attempts === 1
+          ? { ok: false, error: '未找到要点击的元素' }
+          : { ok: true, message: '已点击' };
+      },
+    });
+    const controller = new BrowserTaskController(deps);
+    await controller.start('点击 搜索');
+    expect(attempts).toBe(2);
+    expect(states.at(-1)?.status).toBe('done');
+  });
+
+  it('模型步骤失败后会重新取快照并重新规划', async () => {
+    const planCalls: string[] = [];
+    let attempts = 0;
+    const { deps, states } = createDeps({
+      plan: async (task: string): Promise<BrowserPlan> => {
+        planCalls.push(task);
+        if (planCalls.length === 1) {
+          return {
+            summary: '初次计划',
+            steps: [{ action: 'click', text: '下一步', reason: '点击下一步' }],
+          };
+        }
+        return {
+          summary: '恢复计划',
+          steps: [{ action: 'click', text: '完成', reason: '点击完成' }],
+        };
+      },
+      executeBrowserStep: async (): Promise<BrowserStepResult> => {
+        attempts += 1;
+        return attempts === 1
+          ? { ok: false, error: '未找到要点击的元素（下一步）' }
+          : { ok: true, message: '已点击' };
+      },
+    });
+    const controller = new BrowserTaskController(deps);
+    await controller.start('帮我操作页面上的流程');
+    expect(planCalls).toHaveLength(2);
+    expect(planCalls[1]).toContain('当前步骤执行失败');
+    expect(planCalls[1]).toContain('（失败）');
+    const last = states.at(-1)!;
+    expect(last.status).toBe('done');
+    expect(last.steps.map((step) => step.status)).toEqual(['failed', 'done']);
+  });
+
+  it('任务结束后清理页面快照标记', async () => {
+    const clearMarks = vi.fn(async () => undefined);
+    const { deps } = createDeps({
+      clearPageMarks: clearMarks,
+    });
+    const controller = new BrowserTaskController(deps);
+    await controller.start('点击 搜索');
+    expect(clearMarks).toHaveBeenCalledWith(1);
   });
 
   it('pressing Enter confirms except right after a search box input', () => {

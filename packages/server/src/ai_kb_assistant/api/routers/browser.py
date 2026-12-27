@@ -13,7 +13,7 @@ from ...config import Settings, get_settings
 from ...core.llm import chat_endpoint
 from ...core.settings import load_settings
 from ...db.session import get_session
-from ...schemas import BrowserPlanRead, BrowserPlanRequest, BrowserStep
+from ...schemas import BrowserElement, BrowserPlanRead, BrowserPlanRequest, BrowserStep
 from ..deps import verify_api_token
 from ..errors import api_error
 
@@ -150,14 +150,28 @@ def _supports_json_mode(base_url: str) -> bool:
     )
 
 
+def _element_line(item: BrowserElement) -> str:
+    label = item.text or item.type or ""
+    flags: list[str] = []
+    if item.checked is True:
+        flags.append("已勾选")
+    elif item.checked is False:
+        flags.append("未勾选")
+    if item.selected:
+        flags.append(f"当前值={item.selected}")
+    if item.expanded:
+        flags.append("已展开")
+    if item.disabled:
+        flags.append("已禁用")
+    state = f" [{'/'.join(flags)}]" if flags else ""
+    href = f" href={item.href}" if item.href else ""
+    return f"[{item.index}] <{item.tag}> {label}{state}{href}"
+
+
 def _build_prompt(payload: BrowserPlanRequest) -> tuple[str, str]:
     page = payload.page
     elements = page.elements[:MAX_PROMPT_ELEMENTS]
-    lines = [
-        f"[{item.index}] <{item.tag}> {item.text or item.type or ''}"
-        + (f" href={item.href}" if item.href else "")
-        for item in elements
-    ]
+    lines = [_element_line(item) for item in elements]
     system = (
         "你是浏览器操作规划助手。根据用户任务和当前页面快照，把任务拆解成按顺序执行的浏览器动作。\n"
         "只输出一个 JSON 对象，不要输出 markdown 或解释文字，格式：\n"
@@ -168,8 +182,9 @@ def _build_prompt(payload: BrowserPlanRequest) -> tuple[str, str]:
         "1. 优先使用页面快照中的元素编号作为 target，click 和 input 必须给出 target；input 的输入内容放在 value 字段，select 的选项放在 value，press 的按键放在 value（如 Enter、Tab、Escape）。\n"
         "2. 只能使用列出的动作；不要编造页面上不存在的元素。\n"
         "3. 涉及支付、付款、提交、删除、发送、确认、登录注册、授权等敏感操作，sensitive 必须为 true。\n"
-        "4. 步骤不超过 8 步，尽量精简；无法完成时 steps 返回空数组，并在 summary 里说明原因。\n"
-        "5. 用户要求总结或读取页面信息时，使用 extract 动作。"
+        f"4. 步骤不超过 {MAX_STEPS} 步，尽量精简；无法完成时 steps 返回空数组，并在 summary 里说明原因。\n"
+        "5. 用户要求总结或读取页面信息时，使用 extract 动作。\n"
+        "6. 元素后的 [已勾选]/[未勾选]/[当前值=…]/[已展开]/[已禁用] 是当前状态；操作前先核对状态，已勾选的复选框不要重复点击，已禁用元素不要点击。"
     )
     user = (
         f"用户任务：{payload.task}\n\n"

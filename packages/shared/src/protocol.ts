@@ -494,6 +494,14 @@ export interface components {
             type: string;
             /** Href */
             href?: string | null;
+            /** Checked */
+            checked?: boolean | null;
+            /** Selected */
+            selected?: string | null;
+            /** Disabled */
+            disabled?: boolean | null;
+            /** Expanded */
+            expanded?: boolean | null;
         };
         /** BrowserPageSnapshot */
         BrowserPageSnapshot: {

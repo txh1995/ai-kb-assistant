@@ -29,6 +29,7 @@ export interface BrowserTaskDeps {
   snapshotTab(tabId: number): Promise<BrowserPageSnapshot>;
   executeBrowserStep(tabId: number, step: BrowserStep): Promise<BrowserStepResult>;
   abortBrowserStep(tabId: number): Promise<void>;
+  clearPageMarks(tabId: number): Promise<void>;
   waitForTabNavigation(
     tabId: number,
     previousUrl: string,
@@ -95,10 +96,19 @@ function stepLabel(step: BrowserStep): string {
   }
 }
 
+const STEP_STATUS_LABELS: Record<BrowserStepStatus, string> = {
+  pending: '未执行',
+  running: '执行中',
+  confirm: '待确认',
+  done: '已完成',
+  failed: '失败',
+  skipped: '已跳过',
+};
+
 function formatCompletedSteps(steps: BrowserTaskStep[]): string {
   return steps
     .map((step, index) => {
-      const status = step.status === 'done' ? '已完成' : step.status;
+      const status = STEP_STATUS_LABELS[step.status] ?? step.status;
       const detail = step.message ? ` - ${step.message.slice(0, 120)}` : '';
       return `${index + 1}. ${stepLabel(step)}（${status}）${detail}`;
     })
@@ -129,6 +139,8 @@ function emptyState(): BrowserTaskState {
 
 const ACTIVE_STATUSES: BrowserTaskStatus[] = ['planning', 'running', 'confirm'];
 const MAX_REPLANS = 2;
+const MAX_RECOVERIES = 2;
+const DIRECT_RETRY_DELAY_MS = 300;
 
 /**
  * 浏览器控制任务的单一状态机：集中管理任务代次（取消）、确认、步骤执行、导航检测与跨页重规划。
@@ -203,6 +215,7 @@ export class BrowserTaskController {
           status: 'done',
           message: summary || '模型未返回可执行步骤，请补充更具体的任务描述',
         });
+        this.releaseTab();
         return;
       }
       this.patch({ status: 'running', message: `共 ${initialSteps.length} 步，开始执行` });
@@ -225,7 +238,10 @@ export class BrowserTaskController {
     const tabId = this.activeTabId;
     this.activeTabId = null;
     this.deps.cancelPlan();
-    if (tabId != null) void this.deps.abortBrowserStep(tabId);
+    if (tabId != null) {
+      void this.deps.abortBrowserStep(tabId);
+      void this.deps.clearPageMarks(tabId).catch(() => undefined);
+    }
     const resolve = this.confirmResolve;
     this.confirmResolve = null;
     resolve?.(false);
@@ -276,7 +292,9 @@ export class BrowserTaskController {
   }
 
   private fail(message: string): void {
+    const tabId = this.activeTabId;
     this.activeTabId = null;
+    if (tabId != null) void this.deps.clearPageMarks(tabId).catch(() => undefined);
     if (!this.state) {
       this.publish({ ...emptyState(), status: 'failed', message, error: message });
       return;
@@ -293,28 +311,45 @@ export class BrowserTaskController {
     this.patch({ steps, status: 'failed', message, error: message, canResume: false });
   }
 
+  /** 释放当前绑定的标签页并清理页面上残留的快照标记。 */
+  private releaseTab(): void {
+    const tabId = this.activeTabId;
+    this.activeTabId = null;
+    if (tabId != null) void this.deps.clearPageMarks(tabId).catch(() => undefined);
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
   private buildResumePrompt(
     originalTask: string,
     resumeContext: { steps: BrowserTaskStep[]; extracted: string },
+    failure = '',
   ): string {
     const doneText = formatCompletedSteps(resumeContext.steps);
     const extractedText = resumeContext.extracted
       ? `\n\n已提取内容：\n${resumeContext.extracted.slice(0, 1200)}`
       : '';
-    return `原始任务：${originalTask}\n\n已完成步骤：\n${doneText}${extractedText}\n\n请基于当前页面继续完成剩余任务，不要重复已完成的操作，只输出剩余步骤。`;
+    const failureText = failure
+      ? `\n\n当前步骤执行失败：${failure}。请基于最新页面调整步骤，避免重复失败。`
+      : '';
+    return `原始任务：${originalTask}\n\n已完成步骤：\n${doneText}${extractedText}${failureText}\n\n请基于当前页面继续完成剩余任务，不要重复已完成的操作，只输出剩余步骤。`;
   }
 
   private async replanSteps(
     originalTask: string,
     completedSteps: BrowserTaskStep[],
     tabId: number,
+    failure = '',
   ): Promise<{ steps: BrowserStep[]; summary: string } | null> {
     try {
       const snapshot = await this.deps.snapshotTab(tabId);
-      const planTask = this.buildResumePrompt(originalTask, {
-        steps: completedSteps,
-        extracted: this.extracted,
-      });
+      const planTask = this.buildResumePrompt(
+        originalTask,
+        { steps: completedSteps, extracted: this.extracted },
+        failure,
+      );
       const plan = await this.deps.plan(planTask, snapshot);
       return { steps: plan.steps ?? [], summary: plan.summary || '' };
     } catch {
@@ -331,6 +366,8 @@ export class BrowserTaskController {
   ): Promise<void> {
     let pageUrl = initialUrl;
     let replanCount = 0;
+    let recoveryCount = 0;
+    const directRetried = new Set<number>();
     for (let i = 0; i < this.state!.steps.length; i += 1) {
       if (epoch !== this.epoch || !this.state) return;
       const step = this.state.steps[i];
@@ -352,6 +389,7 @@ export class BrowserTaskController {
             return item;
           });
           this.patch({ steps, status: 'cancelled', message: '已取消敏感操作，任务中止' });
+          this.releaseTab();
           return;
         }
         this.patchStep(i, { sensitive: true });
@@ -368,6 +406,40 @@ export class BrowserTaskController {
       if (epoch !== this.epoch || !this.state) return;
       if (!result.ok) {
         const error = result.error ?? '执行失败';
+        if (isDirect && !directRetried.has(i)) {
+          // 直接指令不重新规划，等待短暂渲染后重试同一步骤一次
+          directRetried.add(i);
+          this.patchStep(i, { status: 'pending', message: '' });
+          this.patch({ message: `第 ${i + 1} 步暂未成功（${error}），稍后重试一次…` });
+          await this.sleep(DIRECT_RETRY_DELAY_MS);
+          if (epoch !== this.epoch) return;
+          i -= 1;
+          continue;
+        }
+        if (!isDirect && recoveryCount < MAX_RECOVERIES) {
+          recoveryCount += 1;
+          this.patchStep(i, { status: 'failed', message: error });
+          const replanned = await this.replanSteps(
+            originalTask,
+            this.state.steps.slice(0, i + 1),
+            tabId,
+            error,
+          );
+          if (epoch !== this.epoch || !this.state) return;
+          if (replanned && replanned.steps.length) {
+            const remaining = replanned.steps.map((item) => ({
+              ...item,
+              status: 'pending' as const,
+              message: '',
+            }));
+            this.patch({
+              steps: [...this.state.steps.slice(0, i + 1), ...remaining],
+              status: 'running',
+              message: `第 ${i + 1} 步失败，已重新规划后续 ${remaining.length} 步`,
+            });
+            continue;
+          }
+        }
         this.patchStep(i, { status: 'failed', message: error });
         this.fail(`第 ${i + 1} 步执行失败：${error}。建议检查页面状态或刷新后重试`);
         return;
@@ -409,7 +481,7 @@ export class BrowserTaskController {
               }
             : item,
         );
-        this.activeTabId = null;
+        this.releaseTab();
         this.patch({
           steps,
           status: 'cancelled',
@@ -431,7 +503,7 @@ export class BrowserTaskController {
             ? { ...item, status: 'skipped' as const, message: '页面已变化，无法重新规划' }
             : item,
         );
-        this.activeTabId = null;
+        this.releaseTab();
         this.patch({
           steps,
           status: 'cancelled',
@@ -445,7 +517,7 @@ export class BrowserTaskController {
         message: '',
       }));
       if (!remaining.length) {
-        this.activeTabId = null;
+        this.releaseTab();
         this.patch({
           steps: this.state.steps.slice(0, i + 1),
           status: 'done',
@@ -460,7 +532,7 @@ export class BrowserTaskController {
       });
     }
     if (epoch !== this.epoch || !this.state) return;
-    this.activeTabId = null;
+    this.releaseTab();
     this.patch({
       status: 'done',
       message: this.extracted ? `任务已完成，提取内容：\n${this.extracted}` : '任务已完成',
