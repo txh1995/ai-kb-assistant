@@ -390,18 +390,42 @@ def _generate_prompt(
     )
 
 
+def _normalize_ocr_text(value: str) -> str:
+    return re.sub(r"[\s\W_]+", "", value).lower()
+
+
+def _ocr_line_included(line: str, normalized_description: str) -> bool:
+    if not line:
+        return True
+    if line in normalized_description:
+        return True
+    if len(line) >= 6 and line[:6] in normalized_description:
+        return True
+    chars = set(line)
+    if len(chars) >= 4:
+        covered = sum(1 for ch in chars if ch in normalized_description) / len(chars)
+        if covered >= 0.85:
+            return True
+    return False
+
+
+def _missing_ocr_text(description: str, ocr_text: str) -> str:
+    """逐行判断 OCR 文字是否已出现在视觉描述中，只返回尚未覆盖的行。"""
+    normalized_desc = _normalize_ocr_text(description)
+    missing: list[str] = []
+    for raw_line in ocr_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if _ocr_line_included(_normalize_ocr_text(line), normalized_desc):
+            continue
+        missing.append(line)
+    return "\n".join(missing)
+
+
 def _ocr_already_included(description: str, ocr_text: str) -> bool:
-    """忽略空白与标点差异，判断 OCR 文字是否已基本包含在视觉识别描述中。"""
-    normalize = lambda value: re.sub(r"[\s\W_]+", "", value).lower()
-    normalized_desc = normalize(description)
-    lines = [normalize(line) for line in ocr_text.splitlines()]
-    lines = [line for line in lines if line]
-    if not lines:
-        return True
-    if any(line in normalized_desc for line in lines):
-        return True
-    hits = sum(1 for line in lines if line[:8] in normalized_desc)
-    return hits >= max(1, len(lines) * 0.6)
+    """忽略空白与标点差异，判断 OCR 文字是否已全部包含在视觉识别描述中。"""
+    return not _missing_ocr_text(description, ocr_text)
 
 
 def _image_parts(image: str) -> tuple[str, str, str]:
@@ -437,7 +461,7 @@ def _vision_candidates(
     """列出所有已配置的视觉调用候选：当前选中模型优先，其次视觉模型，避免卡在纯文本厂商。"""
     candidates: list[tuple[str, str, str]] = []
     local_model = _local_ollama_model(providers)
-    if local_model and (prefer_model == local_model or _is_vision_model(local_model)):
+    if local_model and _is_vision_model(local_model):
         candidates.append((OLLAMA_CHAT_URL, "", local_model))
 
     official: list[tuple[str, str, str]] = []
@@ -450,7 +474,11 @@ def _vision_candidates(
         official.append((config.official_base_url, config.official_api_key, config.official_model))
     official.sort(
         key=lambda item: (
-            not (prefer_model and item[2] == prefer_model),
+            not (
+                prefer_model
+                and item[2] == prefer_model
+                and _is_vision_model(item[2])
+            ),
             not _is_vision_model(item[2]),
         )
     )
@@ -737,10 +765,13 @@ def prompt(
             ocr_text = extract_text(image_data_url).strip()
         except Exception:  # noqa: BLE001 - 无 OCR 时继续使用视觉识别结果
             ocr_text = ""
-        if source and ocr_text and not _ocr_already_included(source, ocr_text):
-            source = f"{source}\n\n截图中的文字内容：\n{ocr_text}"
-        elif not source:
-            source = ocr_text
+        if ocr_text:
+            if source:
+                missing = _missing_ocr_text(source, ocr_text)
+                if missing:
+                    source = f"{source}\n\n截图中的文字内容：\n{missing}"
+            else:
+                source = ocr_text
     elif payload.text:
         source = payload.text.strip()
     if not source:

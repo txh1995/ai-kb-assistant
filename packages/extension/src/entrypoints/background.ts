@@ -432,6 +432,11 @@ export default defineBackground(() => {
     lastShortcutAt[action] = now;
 
     if (action === 'capture_ocr' || action === 'capture_translate' || action === 'capture_prompt') {
+      const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id != null) {
+        // 快捷键截图时同步打开侧边栏，避免结果只写进 storage 没有可见反馈
+        await browser.sidePanel.open({ tabId: tab.id }).catch(() => undefined);
+      }
       await startCapture(
         action === 'capture_ocr' ? 'ocr' : action === 'capture_translate' ? 'translate' : 'prompt',
       );

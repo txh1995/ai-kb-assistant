@@ -2922,7 +2922,14 @@ class PromptVisionTestCase(unittest.TestCase):
         self.assertTrue(tools_router._ocr_already_included("截图：一只橘猫，在窗台晒太阳", "一只橘猫\n在窗台晒太阳"))
         self.assertFalse(tools_router._ocr_already_included("一只橘猫在窗台", "报名截止日期：2026年9月1日"))
 
-    def test_vision_candidates_prefer_explicitly_selected_model(self) -> None:
+    def test_missing_ocr_text_returns_only_uncovered_lines(self) -> None:
+        missing = tools_router._missing_ocr_text(
+            "一张网页截图，标题 hello world",
+            "标题\n报名截止日期：2026年9月1日",
+        )
+        self.assertEqual(missing, "报名截止日期：2026年9月1日")
+
+    def test_vision_candidates_prefer_selected_model_only_when_vision_capable(self) -> None:
         providers = [
             ProviderRead(
                 id="p-ds",
@@ -2941,10 +2948,14 @@ class PromptVisionTestCase(unittest.TestCase):
                 apiKey="sk-openai",
             ),
         ]
-        candidates = tools_router._vision_candidates(
+        text_selected = tools_router._vision_candidates(
             providers, ServerSettings(api_token=PASSPHRASE), prefer_model="deepseek-flash"
         )
-        self.assertEqual([item[2] for item in candidates], ["deepseek-flash", "gpt-4o-mini"])
+        self.assertEqual([item[2] for item in text_selected], ["gpt-4o-mini", "deepseek-flash"])
+        vision_selected = tools_router._vision_candidates(
+            providers, ServerSettings(api_token=PASSPHRASE), prefer_model="gpt-4o-mini"
+        )
+        self.assertEqual([item[2] for item in vision_selected], ["gpt-4o-mini", "deepseek-flash"])
 
     def test_chat_with_fallback_uses_selected_model_without_ollama(self) -> None:
         providers = [

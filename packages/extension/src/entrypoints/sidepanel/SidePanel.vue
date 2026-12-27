@@ -45,6 +45,7 @@ import type { Message, StreamEvent, Session, ProviderType, Settings } from '@ai-
 
 const messages = ref<Message[]>([]);
 const input = ref('');
+let lastPromptAutoFill = '';
 const deepThinking = ref(false);
 const webSearch = ref(false);
 const streaming = ref(false);
@@ -361,7 +362,17 @@ function applyCaptureResult(result: CaptureResult) {
   captureResult.value = result;
   if (result.text && !result.origin) {
     const current = input.value.trim();
-    input.value = current ? `${current}\n${result.text}` : result.text;
+    if (result.mode === 'prompt') {
+      // 连续生成提示词时覆盖上一次自动填入的内容，不把旧提示词堆在输入框里
+      if (!current || current === lastPromptAutoFill) {
+        input.value = result.text;
+      } else {
+        input.value = `${current}\n${result.text}`;
+      }
+      lastPromptAutoFill = input.value.trim();
+    } else {
+      input.value = current ? `${current}\n${result.text}` : result.text;
+    }
   }
 }
 
@@ -956,6 +967,7 @@ async function onMenu(action: MenuAction) {
     case 'ocr':
     case 'translate':
     case 'prompt':
+      view.value = 'chat';
       await startCapture(action);
       break;
     case 'image_enhance':
