@@ -25,11 +25,21 @@ DEFAULT_MODEL_URL = DEFAULT_MODEL_URLS[0]
 DEFAULT_MODEL_PATH = PROJECT_ROOT / "data" / "models" / "espcn_x2_T9.onnx"
 MIN_MODEL_BYTES = 20_000
 MAX_MODEL_BYTES = 50 * 1024 * 1024
-MAX_SOURCE_PIXELS = 8_500_000
+def _env_int(name: str, default: int) -> int:
+    raw = (os.environ.get(name) or "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+MAX_SOURCE_PIXELS = _env_int("LOCAL_SR_MAX_SOURCE_PIXELS", 8_500_000)
 DOWNLOAD_COOLDOWN = 600
 _download_failed_at = 0.0
 _download_lock = threading.Lock()
 _sessions: dict[str, object] = {}
+_sessions_lock = threading.Lock()
 _local = threading.local()
 
 
@@ -106,17 +116,22 @@ def _ensure_model(model_path: str | None, model_url: str | None) -> Path | None:
 
 def _load_session(path: Path) -> object | None:
     key = str(path)
-    cached = _sessions.get(key)
-    if cached is not None:
-        return cached
+    with _sessions_lock:
+        cached = _sessions.get(key)
+        if cached is not None:
+            return cached
     try:
         import onnxruntime as ort
 
         session = ort.InferenceSession(key, providers=["CPUExecutionProvider"])
-        _sessions[key] = session
-        return session
     except Exception:  # noqa: BLE001 - 运行环境不支持时回退
         return None
+    with _sessions_lock:
+        existing = _sessions.get(key)
+        if existing is not None:
+            return existing
+        _sessions[key] = session
+    return session
 
 
 def _normalize_output(output: object, channels: int, nhwc: bool) -> object | None:
@@ -262,7 +277,10 @@ def super_resolve_local(
             source.load()
             width, height = source.size
             if width < 64 or height < 64 or width * height > MAX_SOURCE_PIXELS:
-                _set_status(False, "图片尺寸超出本地 AI 超分支持范围")
+                _set_status(
+                    False,
+                    f"图片尺寸超出本地 AI 超分支持范围（上限约 {MAX_SOURCE_PIXELS // 10000} 万像素）",
+                )
                 return None
             has_alpha = has_transparency(source)
             rgb = source.convert("RGB")

@@ -2414,8 +2414,11 @@ class ImageEnhanceTestCase(unittest.TestCase):
         key = result.downloadUrl.rsplit("/", 1)[-1]
         response = tools_router.download_enhanced_image(key)
         self.assertTrue(response.body.startswith(b"\x89PNG"))
+        # 浏览器下载重试时同一 key 在 TTL 内仍可重复获取
+        retry = tools_router.download_enhanced_image(key)
+        self.assertTrue(retry.body.startswith(b"\x89PNG"))
         with self.assertRaises(HTTPException) as ctx:
-            tools_router.download_enhanced_image(key)
+            tools_router.download_enhanced_image("missing-key")
         self.assertEqual(ctx.exception.status_code, 404)
 
     def test_enhance_image_clamps_output_pixels(self) -> None:

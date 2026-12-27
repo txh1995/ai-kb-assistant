@@ -20,6 +20,7 @@ from ...config import Settings as AppSettings
 from ...config import get_settings
 from ...core.image_tools import (
     DEFAULT_SCALE,
+    MAX_IMAGE_PIXELS,
     enhance_image,
     finalize_generated_image,
     inspect_image,
@@ -54,22 +55,46 @@ router = APIRouter(prefix="/tools", tags=["tools"], dependencies=[Depends(verify
 file_router = APIRouter(prefix="/tools", tags=["tools"])
 
 _ENHANCE_FILE_TTL = 120
-_MAX_ENHANCE_FILES = 4
+_MAX_ENHANCE_FILES = 8
 _enhance_files: dict[str, tuple[float, str, bytes]] = {}
 _enhance_files_lock = threading.Lock()
+_enhance_cleanup_started = False
+
+
+def _prune_enhance_files_locked(now: float | None = None) -> None:
+    current = now or time.time()
+    expired = [
+        item_key
+        for item_key, (created_at, _, _) in _enhance_files.items()
+        if current - created_at > _ENHANCE_FILE_TTL
+    ]
+    for item_key in expired:
+        _enhance_files.pop(item_key, None)
+
+
+def _enhance_cleanup_loop() -> None:
+    while True:
+        time.sleep(30)
+        with _enhance_files_lock:
+            _prune_enhance_files_locked()
+
+
+def _ensure_enhance_cleanup() -> None:
+    global _enhance_cleanup_started
+    if _enhance_cleanup_started:
+        return
+    _enhance_cleanup_started = True
+    threading.Thread(
+        target=_enhance_cleanup_loop, name="enhance-file-cleanup", daemon=True
+    ).start()
 
 
 def _store_enhance_file(data: bytes, filename: str) -> str:
     key = uuid.uuid4().hex
     now = time.time()
+    _ensure_enhance_cleanup()
     with _enhance_files_lock:
-        expired = [
-            item_key
-            for item_key, (created_at, _, _) in _enhance_files.items()
-            if now - created_at > _ENHANCE_FILE_TTL
-        ]
-        for item_key in expired:
-            _enhance_files.pop(item_key, None)
+        _prune_enhance_files_locked(now)
         while len(_enhance_files) >= _MAX_ENHANCE_FILES:
             oldest = min(_enhance_files, key=lambda item_key: _enhance_files[item_key][0])
             _enhance_files.pop(oldest, None)
@@ -77,20 +102,22 @@ def _store_enhance_file(data: bytes, filename: str) -> str:
     return f"/tools/image-enhance/file/{key}"
 
 
-def _pop_enhance_file(key: str) -> tuple[str, bytes] | None:
+def _get_enhance_file(key: str) -> tuple[str, bytes] | None:
+    now = time.time()
     with _enhance_files_lock:
-        item = _enhance_files.pop(key, None)
+        _prune_enhance_files_locked(now)
+        item = _enhance_files.get(key)
     if item is None:
         return None
     created_at, filename, data = item
-    if time.time() - created_at > _ENHANCE_FILE_TTL:
+    if now - created_at > _ENHANCE_FILE_TTL:
         return None
     return filename, data
 
 
 @file_router.get("/image-enhance/file/{key}")
 def download_enhanced_image(key: str) -> Response:
-    item = _pop_enhance_file(key)
+    item = _get_enhance_file(key)
     if item is None:
         raise api_error(
             status.HTTP_404_NOT_FOUND,
@@ -106,6 +133,7 @@ def download_enhanced_image(key: str) -> Response:
             "Content-Disposition": f"attachment; filename=\"enhanced.png\"; filename*=UTF-8''{encoded}"
         },
     )
+
 
 OLLAMA_CHAT_URL = "http://127.0.0.1:11434/api/chat"
 DEFAULT_MODEL = "qwen3:8b"
@@ -1207,7 +1235,10 @@ def image_enhance(
             )
             if enhance_report.get("clamped"):
                 actual_scale = float(enhance_report.get("effective_scale") or scale)
-                warnings.append(f"输出像素超过上限，实际放大倍率已收窄为约 {actual_scale:.2f} 倍")
+                warnings.append(
+                    f"输出像素超过上限（约 {MAX_IMAGE_PIXELS // 10000} 万像素），"
+                    f"实际放大倍率已收窄为约 {actual_scale:.2f} 倍"
+                )
             sr_status = last_super_resolution_status()
             if sr_status.get("used") == "true":
                 method = "local-ai-sr"

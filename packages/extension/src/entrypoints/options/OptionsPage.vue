@@ -1051,7 +1051,7 @@ const shortcutLabels: Record<string, string> = {
                     <strong>图片服务提供商</strong>
                     <span
                       class="feature-tip"
-                      v-tooltip="'选择已配置的 API 接入作为图片重绘服务，可复用其地址与密钥；自动识别会按模型名或环境变量选择'"
+                      v-tooltip="'选择已配置的 API 接入作为图片重绘服务，可复用其地址与密钥；未选择时仅在填写了“图片重绘模型”或配置独立图像服务时启用重绘'"
                       tabindex="0"
                       aria-label="图片服务提供商说明"
                     >
@@ -1081,7 +1081,7 @@ const shortcutLabels: Record<string, string> = {
                     <strong>图片重绘模型</strong>
                     <span
                       class="feature-tip"
-                      v-tooltip="'高清修复时用于 AI 重绘的模型，支持 /images/edits 的 OpenAI 兼容模型（如 gpt-image-1）；留空时按当前厂商模型名自动判断'"
+                      v-tooltip="'高清修复时用于 AI 重绘的模型，支持 /images/edits 的 OpenAI 兼容模型（如 gpt-image-1）；留空则只使用本地修复。输出上限约 2400 万像素，本地 AI 超分支持约 850 万像素以内图片，可通过环境变量调整'"
                       tabindex="0"
                       aria-label="图片重绘模型说明"
                     >

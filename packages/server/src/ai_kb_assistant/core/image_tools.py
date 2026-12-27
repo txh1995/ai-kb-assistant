@@ -3,6 +3,7 @@
 import io
 import json
 import math
+import os
 
 from PIL import Image, ImageDraw, ImageFilter, UnidentifiedImageError
 
@@ -13,7 +14,17 @@ from .super_resolution import (
     super_resolve_local,
 )
 
-MAX_IMAGE_PIXELS = 24_000_000
+
+def _env_int(name: str, default: int) -> int:
+    raw = (os.environ.get(name) or "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+MAX_IMAGE_PIXELS = _env_int("IMAGE_MAX_OUTPUT_PIXELS", 24_000_000)
 MAX_SOURCE_PIXELS = MAX_IMAGE_PIXELS
 DEFAULT_SCALE = 3
 MIN_SCALE = 2
@@ -26,7 +37,9 @@ def effective_scale(width: int, height: int, scale: int) -> float:
     """按输出像素上限收窄放大倍率，避免大图高倍放大导致内存/超时失控。"""
     pixels = max(1, width * height)
     if pixels > MAX_IMAGE_PIXELS:
-        raise ValueError("图片尺寸过大（超过 2400 万像素），无法进行高清修复")
+        raise ValueError(
+            f"图片尺寸过大（超过 {MAX_IMAGE_PIXELS // 10000} 万像素），无法进行高清修复"
+        )
     limit = math.sqrt(MAX_IMAGE_PIXELS / pixels)
     return max(0.1, min(float(scale), limit))
 

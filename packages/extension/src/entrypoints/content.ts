@@ -890,13 +890,45 @@ function stopImagePicker(): void {
   imagePickerCleanup = null;
 }
 
-function getTargetImage(target: EventTarget | null): HTMLImageElement | null {
+interface ImagePickTarget {
+  element: Element;
+  imageUrl: string;
+  kind: 'img' | 'canvas' | 'background';
+}
+
+function cssBackgroundImageUrl(el: Element): string {
+  const value = window.getComputedStyle(el).backgroundImage;
+  if (!value || value === 'none') return '';
+  const match = /url\((['"]?)(.*?)\1\)/i.exec(value);
+  return match ? match[2].trim() : '';
+}
+
+function getPickTarget(target: EventTarget | null): ImagePickTarget | null {
   if (!(target instanceof Element)) return null;
   const image = target.closest('img');
-  if (!(image instanceof HTMLImageElement)) return null;
-  const rect = image.getBoundingClientRect();
-  if (rect.width < 8 || rect.height < 8) return null;
-  return image;
+  if (image instanceof HTMLImageElement) {
+    const rect = image.getBoundingClientRect();
+    if (rect.width < 8 || rect.height < 8) return null;
+    return { element: image, imageUrl: image.currentSrc || image.src, kind: 'img' };
+  }
+  const canvas = target.closest('canvas');
+  if (canvas instanceof HTMLCanvasElement) {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 8 || rect.height < 8) return null;
+    return { element: canvas, imageUrl: '', kind: 'canvas' };
+  }
+  let current: Element | null = target;
+  for (let depth = 0; current && current !== document.body && depth < 4; depth += 1) {
+    const url = cssBackgroundImageUrl(current);
+    if (url) {
+      const rect = current.getBoundingClientRect();
+      if (rect.width >= 8 && rect.height >= 8) {
+        return { element: current, imageUrl: url, kind: 'background' };
+      }
+    }
+    current = current.parentElement;
+  }
+  return null;
 }
 
 /** 在页面上进入图片选择模式：悬停高亮图片，点击选中后开始高清修复并下载。 */
@@ -947,12 +979,12 @@ function startImagePicker(): void {
   imagePickerHint = hint;
 
   const onMove = (event: MouseEvent) => {
-    const image = getTargetImage(event.target);
-    if (!image) {
+    const pick = getPickTarget(event.target);
+    if (!pick) {
       highlight.style.display = 'none';
       return;
     }
-    const rect = image.getBoundingClientRect();
+    const rect = pick.element.getBoundingClientRect();
     Object.assign(highlight.style, {
       display: 'block',
       left: `${rect.left}px`,
@@ -962,16 +994,29 @@ function startImagePicker(): void {
     });
   };
   const onClick = (event: MouseEvent) => {
-    const image = getTargetImage(event.target);
-    if (!image) return;
+    const pick = getPickTarget(event.target);
+    if (!pick) return;
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation();
-    const rect = image.getBoundingClientRect();
-    const imageUrl = image.currentSrc || image.src;
+    const rect = pick.element.getBoundingClientRect();
     const anchor = { left: rect.left, top: rect.top, bottom: rect.bottom };
+    let imageUrl = pick.imageUrl;
+    if (pick.kind === 'canvas') {
+      try {
+        imageUrl = (pick.element as HTMLCanvasElement).toDataURL('image/png');
+      } catch {
+        stopImagePicker();
+        showPagePopup({
+          title: '图片高清修复',
+          status: 'error',
+          text: '画布包含跨域内容，浏览器禁止读取，请改用原图进行修复',
+          anchor,
+        });
+        return;
+      }
+    }
     stopImagePicker();
-    hint.remove();
     void startImageEnhance(imageUrl, anchor);
   };
   const onKey = (event: KeyboardEvent) => {
@@ -1014,21 +1059,75 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+/** 用 canvas 栅格化 SVG / 矢量图片，解决后端无法直接解析 SVG 的限制。 */
+function rasterizeViaCanvas(imageUrl: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.crossOrigin = 'anonymous';
+    image.onload = () => {
+      try {
+        const width = image.naturalWidth || image.width || 512;
+        const height = image.naturalHeight || image.height || 512;
+        const longest = Math.max(width, height);
+        const scale = Math.max(1, Math.min(4, Math.ceil(1024 / Math.max(1, longest))));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+        const context = canvas.getContext('2d');
+        if (!context) {
+          reject(new Error('无法创建画布'));
+          return;
+        }
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/png'));
+      } catch (error) {
+        reject(error instanceof Error ? error : new Error('图片转换失败'));
+      }
+    };
+    image.onerror = () => reject(new Error('图片加载失败'));
+    image.src = imageUrl;
+  });
+}
+
 /**
- * 在页面上下文解析图片：优先用带登录态（Cookie）的 fetch 转 data URL，
- * 跨域或失败时退回原始地址并附带页面地址作为 Referer 交给后端抓取。
+ * 在页面上下文解析图片：SVG 先栅格化，普通图片优先用带登录态（Cookie）的 fetch
+ * 转 data URL；跨域或失败时退回原始地址并附带页面地址作为 Referer 交给后端抓取。
  */
 async function resolveImageSource(imageUrl: string): Promise<{
   imageUrl: string;
   referrer: string;
 }> {
   const referrer = location.href;
-  if (!imageUrl || imageUrl.startsWith('data:')) return { imageUrl, referrer };
+  if (!imageUrl || imageUrl.startsWith('data:')) {
+    if (imageUrl.startsWith('data:image/svg+xml')) {
+      try {
+        return { imageUrl: await rasterizeViaCanvas(imageUrl), referrer };
+      } catch {
+        return { imageUrl, referrer };
+      }
+    }
+    return { imageUrl, referrer };
+  }
+  if (/\.svg(?:[?#]|$)/i.test(imageUrl)) {
+    try {
+      return { imageUrl: await rasterizeViaCanvas(imageUrl), referrer };
+    } catch {
+      // 栅格化失败时保留原地址，由后端返回明确的 SVG 不支持提示
+    }
+  }
   try {
     const response = await fetch(imageUrl, { credentials: 'include' });
     if (!response.ok) return { imageUrl, referrer };
     const blob = await response.blob();
     if (!blob.size || blob.size > MAX_PAGE_FETCH_BYTES) return { imageUrl, referrer };
+    if (blob.type.toLowerCase().startsWith('image/svg')) {
+      const objectUrl = URL.createObjectURL(blob);
+      try {
+        return { imageUrl: await rasterizeViaCanvas(objectUrl), referrer };
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    }
     if (blob.type && !blob.type.toLowerCase().startsWith('image/') && !imageUrl.startsWith('blob:')) {
       return { imageUrl, referrer };
     }
@@ -1042,19 +1141,28 @@ async function resolveImageSource(imageUrl: string): Promise<{
 async function startImageEnhance(imageUrl: string, anchor: PopupAnchor | null): Promise<void> {
   if (!imageUrl) return;
   const filename = filenameFromImageUrl(imageUrl);
-  const source = await resolveImageSource(imageUrl);
   let cancelled = false;
+  const handleClose = () => {
+    cancelled = true;
+    void browser.runtime.sendMessage({ kind: 'cancelImageEnhance' }).catch(() => undefined);
+  };
   showPagePopup({
     title: '图片高清修复',
     status: 'loading',
-    text: '正在提升分辨率、锐化并尝试去除水印…',
+    text: '正在获取页面图片…',
     anchor,
-    onClose: () => {
-      cancelled = true;
-      void browser.runtime.sendMessage({ kind: 'cancelImageEnhance' }).catch(() => undefined);
-    },
+    onClose: handleClose,
   });
   try {
+    const source = await resolveImageSource(imageUrl);
+    if (cancelled) return;
+    showPagePopup({
+      title: '图片高清修复',
+      status: 'loading',
+      text: '正在提升分辨率、锐化并尝试去除水印…',
+      anchor,
+      onClose: handleClose,
+    });
     const response = (await browser.runtime.sendMessage({
       kind: 'imageEnhanceRequest',
       imageUrl: source.imageUrl,
@@ -1134,12 +1242,12 @@ export default defineContentScript({
     document.addEventListener(
       'contextmenu',
       (event) => {
-        const image = getTargetImage(event.target);
-        if (!image) {
+        const pick = getPickTarget(event.target);
+        if (!pick) {
           contextImageAnchor = null;
           return;
         }
-        const rect = image.getBoundingClientRect();
+        const rect = pick.element.getBoundingClientRect();
         contextImageAnchor = { left: rect.left, top: rect.top, bottom: rect.bottom };
       },
       true,
