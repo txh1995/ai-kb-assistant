@@ -978,7 +978,9 @@ function startImagePicker(): void {
   imagePickerHighlight = highlight;
   imagePickerHint = hint;
 
-  const onMove = (event: MouseEvent) => {
+  let moveFrame = 0;
+  let pendingMove: MouseEvent | null = null;
+  const applyMove = (event: MouseEvent) => {
     const pick = getPickTarget(event.target);
     if (!pick) {
       highlight.style.display = 'none';
@@ -991,6 +993,16 @@ function startImagePicker(): void {
       top: `${rect.top}px`,
       width: `${rect.width}px`,
       height: `${rect.height}px`,
+    });
+  };
+  const onMove = (event: MouseEvent) => {
+    pendingMove = event;
+    if (moveFrame) return;
+    moveFrame = window.requestAnimationFrame(() => {
+      moveFrame = 0;
+      const latest = pendingMove;
+      pendingMove = null;
+      if (latest) applyMove(latest);
     });
   };
   const onClick = (event: MouseEvent) => {
@@ -1032,6 +1044,7 @@ function startImagePicker(): void {
     document.removeEventListener('mousemove', onMove, true);
     document.removeEventListener('click', onClick, true);
     window.removeEventListener('keydown', onKey, true);
+    if (moveFrame) window.cancelAnimationFrame(moveFrame);
     hint.remove();
   };
 }
@@ -1060,11 +1073,24 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 }
 
 /** 用 canvas 栅格化 SVG / 矢量图片，解决后端无法直接解析 SVG 的限制。 */
-function rasterizeViaCanvas(imageUrl: string): Promise<string> {
+function rasterizeViaCanvas(imageUrl: string, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
     const image = new Image();
+    const onAbort = () => {
+      image.src = '';
+      reject(new Error('已取消'));
+    };
+    const cleanup = () => signal?.removeEventListener('abort', onAbort);
+    if (signal) {
+      if (signal.aborted) {
+        reject(new Error('已取消'));
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
     image.crossOrigin = 'anonymous';
     image.onload = () => {
+      cleanup();
       try {
         const width = image.naturalWidth || image.width || 512;
         const height = image.naturalHeight || image.height || 512;
@@ -1084,7 +1110,10 @@ function rasterizeViaCanvas(imageUrl: string): Promise<string> {
         reject(error instanceof Error ? error : new Error('图片转换失败'));
       }
     };
-    image.onerror = () => reject(new Error('图片加载失败'));
+    image.onerror = () => {
+      cleanup();
+      reject(new Error('图片加载失败'));
+    };
     image.src = imageUrl;
   });
 }
@@ -1093,15 +1122,15 @@ function rasterizeViaCanvas(imageUrl: string): Promise<string> {
  * 在页面上下文解析图片：SVG 先栅格化，普通图片优先用带登录态（Cookie）的 fetch
  * 转 data URL；跨域或失败时退回原始地址并附带页面地址作为 Referer 交给后端抓取。
  */
-async function resolveImageSource(imageUrl: string): Promise<{
-  imageUrl: string;
-  referrer: string;
-}> {
+async function resolveImageSource(
+  imageUrl: string,
+  signal?: AbortSignal,
+): Promise<{ imageUrl: string; referrer: string }> {
   const referrer = location.href;
   if (!imageUrl || imageUrl.startsWith('data:')) {
     if (imageUrl.startsWith('data:image/svg+xml')) {
       try {
-        return { imageUrl: await rasterizeViaCanvas(imageUrl), referrer };
+        return { imageUrl: await rasterizeViaCanvas(imageUrl, signal), referrer };
       } catch {
         return { imageUrl, referrer };
       }
@@ -1110,20 +1139,20 @@ async function resolveImageSource(imageUrl: string): Promise<{
   }
   if (/\.svg(?:[?#]|$)/i.test(imageUrl)) {
     try {
-      return { imageUrl: await rasterizeViaCanvas(imageUrl), referrer };
+      return { imageUrl: await rasterizeViaCanvas(imageUrl, signal), referrer };
     } catch {
       // 栅格化失败时保留原地址，由后端返回明确的 SVG 不支持提示
     }
   }
   try {
-    const response = await fetch(imageUrl, { credentials: 'include' });
+    const response = await fetch(imageUrl, { credentials: 'include', signal });
     if (!response.ok) return { imageUrl, referrer };
     const blob = await response.blob();
     if (!blob.size || blob.size > MAX_PAGE_FETCH_BYTES) return { imageUrl, referrer };
     if (blob.type.toLowerCase().startsWith('image/svg')) {
       const objectUrl = URL.createObjectURL(blob);
       try {
-        return { imageUrl: await rasterizeViaCanvas(objectUrl), referrer };
+        return { imageUrl: await rasterizeViaCanvas(objectUrl, signal), referrer };
       } finally {
         URL.revokeObjectURL(objectUrl);
       }
@@ -1141,9 +1170,11 @@ async function resolveImageSource(imageUrl: string): Promise<{
 async function startImageEnhance(imageUrl: string, anchor: PopupAnchor | null): Promise<void> {
   if (!imageUrl) return;
   const filename = filenameFromImageUrl(imageUrl);
+  const controller = new AbortController();
   let cancelled = false;
   const handleClose = () => {
     cancelled = true;
+    controller.abort();
     void browser.runtime.sendMessage({ kind: 'cancelImageEnhance' }).catch(() => undefined);
   };
   showPagePopup({
@@ -1154,7 +1185,7 @@ async function startImageEnhance(imageUrl: string, anchor: PopupAnchor | null): 
     onClose: handleClose,
   });
   try {
-    const source = await resolveImageSource(imageUrl);
+    const source = await resolveImageSource(imageUrl, controller.signal);
     if (cancelled) return;
     showPagePopup({
       title: '图片高清修复',

@@ -3,7 +3,9 @@
 import base64
 import json
 import mimetypes
+import os
 import re
+import tempfile
 import threading
 import time
 import urllib.error
@@ -11,6 +13,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Response, status
@@ -56,9 +59,20 @@ file_router = APIRouter(prefix="/tools", tags=["tools"])
 
 _ENHANCE_FILE_TTL = 120
 _MAX_ENHANCE_FILES = 8
-_enhance_files: dict[str, tuple[float, str, bytes]] = {}
+_enhance_temp_dir = Path(tempfile.gettempdir()) / f"ai-kb-enhance-{os.getpid()}"
+_enhance_files: dict[str, tuple[float, str, Path]] = {}
 _enhance_files_lock = threading.Lock()
 _enhance_cleanup_started = False
+
+
+def _remove_enhance_file_locked(key: str) -> None:
+    item = _enhance_files.pop(key, None)
+    if item is None:
+        return
+    try:
+        item[2].unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _prune_enhance_files_locked(now: float | None = None) -> None:
@@ -69,7 +83,7 @@ def _prune_enhance_files_locked(now: float | None = None) -> None:
         if current - created_at > _ENHANCE_FILE_TTL
     ]
     for item_key in expired:
-        _enhance_files.pop(item_key, None)
+        _remove_enhance_file_locked(item_key)
 
 
 def _enhance_cleanup_loop() -> None:
@@ -89,16 +103,22 @@ def _ensure_enhance_cleanup() -> None:
     ).start()
 
 
-def _store_enhance_file(data: bytes, filename: str) -> str:
+def _store_enhance_file(data: bytes, filename: str) -> str | None:
     key = uuid.uuid4().hex
     now = time.time()
     _ensure_enhance_cleanup()
+    try:
+        _enhance_temp_dir.mkdir(parents=True, exist_ok=True)
+        path = _enhance_temp_dir / f"{key}.png"
+        path.write_bytes(data)
+    except OSError:
+        return None
     with _enhance_files_lock:
         _prune_enhance_files_locked(now)
         while len(_enhance_files) >= _MAX_ENHANCE_FILES:
             oldest = min(_enhance_files, key=lambda item_key: _enhance_files[item_key][0])
-            _enhance_files.pop(oldest, None)
-        _enhance_files[key] = (now, filename, data)
+            _remove_enhance_file_locked(oldest)
+        _enhance_files[key] = (now, filename, path)
     return f"/tools/image-enhance/file/{key}"
 
 
@@ -107,11 +127,17 @@ def _get_enhance_file(key: str) -> tuple[str, bytes] | None:
     with _enhance_files_lock:
         _prune_enhance_files_locked(now)
         item = _enhance_files.get(key)
-    if item is None:
-        return None
-    created_at, filename, data = item
-    if now - created_at > _ENHANCE_FILE_TTL:
-        return None
+        if item is None:
+            return None
+        created_at, filename, path = item
+        if now - created_at > _ENHANCE_FILE_TTL:
+            _remove_enhance_file_locked(key)
+            return None
+        try:
+            data = path.read_bytes()
+        except OSError:
+            _remove_enhance_file_locked(key)
+            return None
     return filename, data
 
 
@@ -1269,12 +1295,12 @@ def image_enhance(
         if stem
         else f"ai-enhance-{int(time.time())}.png"
     )
+    download_url = _store_enhance_file(enhanced, filename)
     data_url = (
         f"data:image/png;base64,{base64.b64encode(enhanced).decode('ascii')}"
-        if payload.includeImage
+        if payload.includeImage or download_url is None
         else ""
     )
-    download_url = _store_enhance_file(enhanced, filename)
     return ImageEnhanceResponse(
         image=data_url,
         prompt=prompt,

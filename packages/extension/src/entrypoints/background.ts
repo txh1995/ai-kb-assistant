@@ -459,29 +459,35 @@ export default defineBackground(() => {
     activeBrowserPlan = null;
   }
 
-  let activeImageEnhance: { controller: AbortController; cancelled: boolean } | null = null;
-  function cancelActiveImageEnhance(): void {
-    if (!activeImageEnhance) return;
-    activeImageEnhance.cancelled = true;
-    activeImageEnhance.controller.abort();
-    activeImageEnhance = null;
+  const activeImageEnhances = new Map<
+    number,
+    { controller: AbortController; cancelled: boolean }
+  >();
+  function cancelImageEnhanceFor(key: number): void {
+    const active = activeImageEnhances.get(key);
+    if (!active) return;
+    active.cancelled = true;
+    active.controller.abort();
+    activeImageEnhances.delete(key);
   }
 
-  browser.runtime.onMessage.addListener((msg: RuntimeRequest) => {
+  browser.runtime.onMessage.addListener(
+    (msg: RuntimeRequest, sender: Browser.runtime.MessageSender) => {
     if (msg.kind === 'cancelBrowserPlan') {
       cancelActiveBrowserPlan();
       return Promise.resolve({ ok: true } satisfies RuntimeResponse);
     }
     if (msg.kind === 'cancelImageEnhance') {
-      cancelActiveImageEnhance();
+      cancelImageEnhanceFor(sender?.tab?.id ?? 0);
       return Promise.resolve({ ok: true } satisfies RuntimeResponse);
     }
     if (msg.kind === 'imageEnhanceRequest') {
       return (async (): Promise<RuntimeResponse> => {
-        cancelActiveImageEnhance();
+        const key = sender?.tab?.id ?? 0;
+        cancelImageEnhanceFor(key);
         const controller = new AbortController();
         const active = { controller, cancelled: false };
-        activeImageEnhance = active;
+        activeImageEnhances.set(key, active);
         let result: {
           image?: string;
           filename?: string;
@@ -547,7 +553,7 @@ export default defineBackground(() => {
             error: { ...apiError, message: localizeApiError(apiError) },
           };
         } finally {
-          if (activeImageEnhance === active) activeImageEnhance = null;
+          if (activeImageEnhances.get(key) === active) activeImageEnhances.delete(key);
         }
       })();
     }
@@ -753,11 +759,11 @@ export default defineBackground(() => {
     }
 
     if (msg.kind === 'cancelImagePicker') {
-      cancelActiveImageEnhance();
       void browser.tabs
         .query({ active: true, currentWindow: true })
         .then(([tab]) => {
           if (tab?.id != null) {
+            cancelImageEnhanceFor(tab.id);
             void browser.tabs
               .sendMessage(tab.id, { type: 'stop-image-picker' })
               .catch(() => undefined);
