@@ -785,29 +785,40 @@ def translate(
     try:
         translated = _translate_text(source, payload.target_lang, providers, cfg)
     except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
+        reason = _describe_upstream_error(exc).removeprefix("没有可用的翻译模型：")
         raise api_error(
             status.HTTP_502_BAD_GATEWAY,
             "TRANSLATE_UNAVAILABLE",
-            "没有可用的翻译模型：本地模型服务未启动或未配置官方模型接入",
+            f"没有可用的翻译模型：{reason}",
             str(exc),
         ) from exc
 
     return TranslateResponse(text=translated, source_text=source)
 
 
+NUMBERED_TRANSLATION_LINE = re.compile(r"^\s*(\d+)\s*[|｜.、:：]\s*(.*)$")
+
+
 def _parse_numbered_translations(output: str, expected: int) -> list[str] | None:
-    """把「序号|译文」格式解析为与原文等长的列表。"""
-    mapping: dict[int, str] = {}
+    """把「序号|译文」解析为与原文等长的列表，支持译文跨行与前后说明文字。"""
+    mapping: dict[int, list[str]] = {}
+    current: int | None = None
     for line in output.splitlines():
-        match = re.match(r"^\s*(\d+)\s*[|｜.、:：]\s*(.*)$", line.strip())
-        if not match:
-            continue
-        index = int(match.group(1))
-        if 0 <= index < expected:
-            mapping[index] = match.group(2).strip()
-    if len(mapping) == expected:
-        return [mapping[index] for index in range(expected)]
-    return None
+        match = NUMBERED_TRANSLATION_LINE.match(line.strip())
+        if match:
+            index = int(match.group(1))
+            if not 0 <= index < expected:
+                current = None
+                continue
+            current = index
+            mapping.setdefault(index, []).append(match.group(2).strip())
+        elif current is not None:
+            text = line.strip()
+            if text:
+                mapping[current].append(text)
+    if len(mapping) != expected:
+        return None
+    return ["\n".join(part for part in mapping[index] if part).strip() for index in range(expected)]
 
 
 @router.post("/translate-blocks", response_model=TranslateBlocksResponse)
@@ -828,10 +839,11 @@ def translate_blocks(
             cfg,
         )
     except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
+        reason = _describe_upstream_error(exc).removeprefix("没有可用的翻译模型：")
         raise api_error(
             status.HTTP_502_BAD_GATEWAY,
             "TRANSLATE_UNAVAILABLE",
-            "没有可用的翻译模型：本地模型服务未启动或未配置官方模型接入",
+            f"没有可用的翻译模型：{reason}",
             str(exc),
         ) from exc
 

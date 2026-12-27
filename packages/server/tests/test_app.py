@@ -1701,6 +1701,33 @@ class OcrAndTranslateTestCase(unittest.TestCase):
         self.assertEqual(ctx.exception.status_code, 502)
         self.assertIn("段落数量不一致", str(ctx.exception.detail))
 
+    def test_translate_blocks_accepts_multiline_translations_and_preamble(self) -> None:
+        with patch.object(
+            tools_router, "_chat_with_fallback",
+            return_value="以下是翻译：\n0|你好\n世界\n1|再见",
+        ):
+            result = tools_router.translate_blocks(
+                TranslateBlocksRequest(blocks=["Hello", "World"]),
+                db=None,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertEqual(result.blocks, ["你好\n世界", "再见"])
+
+    def test_translate_blocks_reports_real_upstream_error(self) -> None:
+        with patch.object(
+            tools_router, "_chat_with_fallback",
+            side_effect=RuntimeError("没有可用的翻译模型：HTTP 402：账户余额不足"),
+        ):
+            with self.assertRaises(HTTPException) as ctx:
+                tools_router.translate_blocks(
+                    TranslateBlocksRequest(blocks=["Hello"]),
+                    db=None,
+                    config=ServerSettings(api_token=PASSPHRASE),
+                )
+        self.assertEqual(ctx.exception.status_code, 502)
+        self.assertIn("402", str(ctx.exception.detail))
+        self.assertIn("账户余额不足", str(ctx.exception.detail))
+
 
 class ErrorResponseFormatTestCase(unittest.TestCase):
     def test_api_error_uses_standard_payload(self) -> None:

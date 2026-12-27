@@ -188,8 +188,10 @@ const TRANSLATE_SKIP_CONTAINER_SELECTOR = [
 const MAX_TRANSLATE_BLOCKS = 400;
 let pageTranslateBlocks: HTMLElement[] = [];
 let pageTranslateKeyListener: ((event: KeyboardEvent) => void) | null = null;
-const CJK_PATTERN = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/g;
-const TRANSLATABLE_LETTER_PATTERN = /[A-Za-z\u00c0-\u024f\u0400-\u04ff]/;
+const CJK_PATTERN = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
+// 支持拉丁、西里尔、日文假名与韩文，避免日文/韩文页面被整体跳过
+const TRANSLATABLE_LETTER_PATTERN =
+  /[A-Za-z\u00c0-\u024f\u0400-\u04ff\u3040-\u30ff\uac00-\ud7af]/;
 const URL_ONLY_PATTERN = /^(?:https?:\/\/|www\.)\S+$/i;
 const EMAIL_ONLY_PATTERN = /^[\w.+-]+@[\w-]+\.[\w.-]+$/;
 const NUMBER_ONLY_PATTERN = /^[\d\s.,:%+\-()/\\]+$/;
@@ -203,7 +205,8 @@ function shouldTranslateText(el: HTMLElement, text: string): boolean {
   if (!TRANSLATABLE_LETTER_PATTERN.test(text)) return false;
   const cjkCount = (text.match(CJK_PATTERN) ?? []).length;
   const visibleLength = text.replace(/\s/g, '').length || 1;
-  if (cjkCount / visibleLength > 0.3) return false;
+  // 日文假名/韩文属于待翻译外语，不受汉字占比门槛拦截
+  if (!/[\u3040-\u30ff\uac00-\ud7af]/.test(text) && cjkCount / visibleLength > 0.3) return false;
   return true;
 }
 
@@ -225,7 +228,8 @@ function collectTranslateBlocks(): string[] {
   for (const el of candidates) {
     if (blocks.length >= MAX_TRANSLATE_BLOCKS) break;
     if (!isVisible(el) || el.querySelector(TRANSLATE_BLOCK_SELECTOR)) continue;
-    const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+    // 超长单段截断后再翻译，避免一次请求超出模型上下文或时间预算
+    const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 3000);
     if (!shouldTranslateText(el, text) || seen.has(text)) continue;
     seen.add(text);
     blocks.push({ el, text });
@@ -256,6 +260,7 @@ function applyPageTranslations(translations: string[], offset = 0): void {
     const text = translations[index]?.trim();
     if (!text) continue;
     const source = pageTranslateBlocks[startIndex + index];
+    if (!source?.isConnected) continue;
     const tag = source.tagName.toLowerCase();
     const inlineTag = tag === 'td' || tag === 'th';
     const node = document.createElement(inlineTag ? 'div' : tag);

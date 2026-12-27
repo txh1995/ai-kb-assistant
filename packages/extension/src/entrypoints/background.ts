@@ -445,6 +445,7 @@ export default defineBackground(() => {
 
   const lastShortcutAt: Partial<Record<string, number>> = {};
   let pageTranslateAbort = false;
+  let pageTranslateToken = 0;
 
   /** 统一执行快捷键动作，并对同一动作做短暂去重（避免 manifest 与内容脚本同时触发）。 */
   async function runShortcutAction(action: string): Promise<void> {
@@ -586,7 +587,9 @@ export default defineBackground(() => {
 
     if (msg.kind === 'translatePageInline') {
       return (async (): Promise<RuntimeResponse> => {
+        const token = ++pageTranslateToken;
         pageTranslateAbort = false;
+        const deadline = Date.now() + 240000;
         const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
         if (tab?.id == null || !isSupportedPageUrl(tab.url)) {
           return {
@@ -629,7 +632,7 @@ export default defineBackground(() => {
           let failed = 0;
           let lastError = '';
           for (const chunk of chunks) {
-            if (pageTranslateAbort) break;
+            if (pageTranslateAbort || token !== pageTranslateToken || Date.now() > deadline) break;
             try {
               const result = (await request(
                 'POST',
@@ -637,6 +640,7 @@ export default defineBackground(() => {
                 { blocks: chunk.blocks },
                 120000,
               )) as { blocks: string[] };
+              if (pageTranslateAbort || token !== pageTranslateToken) break;
               await browser.tabs.sendMessage(tab.id, {
                 type: 'page-translate-apply',
                 translations: result.blocks,
@@ -683,6 +687,7 @@ export default defineBackground(() => {
 
     if (msg.kind === 'clearPageTranslations') {
       pageTranslateAbort = true;
+      pageTranslateToken += 1;
       void browser.tabs
         .query({ active: true, currentWindow: true })
         .then(([tab]) => {

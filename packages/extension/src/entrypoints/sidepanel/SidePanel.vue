@@ -296,7 +296,7 @@ async function translatePage() {
   try {
     const result = await callBackground<{ count: number; failed?: number }>(
       { kind: 'translatePageInline' },
-      120000,
+      300000,
     );
     if (token !== translatePageToken) return;
     const failedText = result.failed ? `，另有 ${result.failed} 批翻译失败` : '';
