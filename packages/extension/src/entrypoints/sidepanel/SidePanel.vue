@@ -205,7 +205,11 @@ function setCaptureProcessing(active: boolean) {
   if (active) {
     captureProcessingTimer = setTimeout(() => {
       setCaptureProcessing(false);
-      showCaptureError('识别超时，请确认本地后端已启动后重试');
+      showCaptureError(
+        captureMode.value === 'prompt'
+          ? '提示词生成超时，请检查模型配置或稍后重试'
+          : '识别超时，请确认本地后端已启动后重试',
+      );
     }, 200000);
   }
 }

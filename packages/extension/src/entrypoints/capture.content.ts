@@ -184,9 +184,17 @@ export default defineContentScript({
 
       const scaleX = image.naturalWidth / window.innerWidth;
       const scaleY = image.naturalHeight / window.innerHeight;
+      const rawWidth = Math.round(rect.width * scaleX);
+      const rawHeight = Math.round(rect.height * scaleY);
+      // 高 DPI 大区域可能超过后端 20MB 图片上限与视觉模型分辨率限制，先等比缩小
+      const downscale = Math.min(
+        1,
+        4096 / Math.max(rawWidth, rawHeight),
+        Math.sqrt(16_000_000 / Math.max(1, rawWidth * rawHeight)),
+      );
       const canvas = document.createElement('canvas');
-      canvas.width = Math.round(rect.width * scaleX);
-      canvas.height = Math.round(rect.height * scaleY);
+      canvas.width = Math.max(1, Math.round(rawWidth * downscale));
+      canvas.height = Math.max(1, Math.round(rawHeight * downscale));
       const context = canvas.getContext('2d');
       if (!context) throw new Error('无法创建画布');
 
@@ -194,14 +202,16 @@ export default defineContentScript({
         image,
         rect.x * scaleX,
         rect.y * scaleY,
-        canvas.width,
-        canvas.height,
+        rawWidth,
+        rawHeight,
         0,
         0,
         canvas.width,
         canvas.height,
       );
-      return canvas.toDataURL('image/png');
+      const png = canvas.toDataURL('image/png');
+      // PNG 对照片类截图压缩率差，过大时改用高质量 JPEG，保证落在后端体积限制内
+      return png.length > 18_000_000 ? canvas.toDataURL('image/jpeg', 0.92) : png;
     }
 
     browser.runtime.onMessage.addListener((message: unknown) => {
