@@ -90,9 +90,13 @@ def extract_lines(image_data_url: str) -> list[dict[str, object]]:
     return lines
 
 
-def extract_text(image_data_url: str) -> str:
-    """识别 PNG data URL 中的文字，按阅读顺序拼接。"""
+def extract_text(image_data_url: str, min_score: float = 0.0) -> str:
+    """识别 PNG data URL 中的文字，按阅读顺序拼接；可过滤低置信度噪声行。"""
     lines = extract_lines(image_data_url)
     if not lines:
         return ""
-    return "\n".join(str(item["text"]) for item in lines)
+    return "\n".join(
+        str(item["text"])
+        for item in lines
+        if float(item.get("score", 1.0)) >= min_score
+    )

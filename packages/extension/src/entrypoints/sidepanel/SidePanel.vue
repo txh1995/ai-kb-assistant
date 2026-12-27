@@ -244,6 +244,7 @@ async function startCapture(mode: CaptureMode) {
 
 async function cancelCapture() {
   translatePageToken += 1;
+  lastPromptAutoFill = '';
   captureMode.value = null;
   captureStarting.value = false;
   setCaptureProcessing(false);
@@ -363,14 +364,22 @@ function applyCaptureResult(result: CaptureResult) {
   if (result.text && !result.origin) {
     const current = input.value.trim();
     if (result.mode === 'prompt') {
-      // 连续生成提示词时覆盖上一次自动填入的内容，不把旧提示词堆在输入框里
-      if (!current || current === lastPromptAutoFill) {
+      // 只替换末尾上一次自动填入的提示词，绝不覆盖用户手写内容
+      const previous = lastPromptAutoFill;
+      if (!current) {
         input.value = result.text;
+      } else if (previous && (current === previous || current.endsWith(`\n${previous}`))) {
+        const prefix =
+          current === previous
+            ? ''
+            : current.slice(0, current.length - previous.length - 1).trimEnd();
+        input.value = prefix ? `${prefix}\n${result.text}` : result.text;
       } else {
         input.value = `${current}\n${result.text}`;
       }
-      lastPromptAutoFill = input.value.trim();
+      lastPromptAutoFill = result.text.trim();
     } else {
+      lastPromptAutoFill = '';
       input.value = current ? `${current}\n${result.text}` : result.text;
     }
   }
@@ -714,7 +723,10 @@ function stopBrowserTask() {
 async function runBrowserTask(textOverride?: string) {
   const content = (textOverride ?? input.value).trim();
   if (!content) return;
-  if (!textOverride) input.value = '';
+  if (!textOverride) {
+    input.value = '';
+    lastPromptAutoFill = '';
+  }
   error.value = '';
   browserError.value = '';
   await scrollToBottom();
@@ -764,6 +776,7 @@ async function send() {
   if (!content || streaming.value) return;
   error.value = '';
   input.value = '';
+  lastPromptAutoFill = '';
   // 等待附件内容读取完成，避免刚选完文件就发送时内容还没读入
   const pendingReads = attachments.value
     .map((item) => attachmentTasks.get(item.id))
@@ -1179,6 +1192,7 @@ function onGlobalKeydown(event: KeyboardEvent) {
                   <button @click="closeCaptureResult">关闭</button>
                 </div>
               </div>
+              <p v-if="captureResult.warning" class="capture-warning">{{ captureResult.warning }}</p>
               <details v-if="captureResult.sourceText" class="ocr-source">
                 <summary>{{ captureResult.origin ? '原文' : '识别原文' }}</summary>
                 <pre>{{ captureResult.sourceText }}</pre>
@@ -1636,6 +1650,15 @@ function onGlobalKeydown(event: KeyboardEvent) {
   color: var(--color-primary);
   font-size: 11px;
   padding: 2px 4px;
+}
+.capture-warning {
+  margin: 0 0 6px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: var(--color-primary-soft);
+  color: var(--color-text);
+  font-size: 11px;
+  line-height: 1.5;
 }
 .ocr-result pre {
   margin: 0;

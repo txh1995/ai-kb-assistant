@@ -45,6 +45,7 @@ export default defineContentScript({
           document.removeEventListener('mousemove', onMove);
           document.removeEventListener('mouseup', onUp);
           window.removeEventListener('keydown', onKey, true);
+          window.removeEventListener('blur', onBlur);
           cleanup();
           if (!rect && !fromCancel) {
             void browser.runtime
@@ -70,7 +71,7 @@ export default defineContentScript({
           mode === 'translate'
             ? '请在页面上拖拽选择要翻译的区域，按 Esc 取消'
             : mode === 'prompt'
-              ? '请在页面上拖拽选择要生成提示词的区域，按 Esc 取消'
+              ? '请拖拽选择要生成提示词的当前可见区域，按 Esc 取消'
               : '请在页面上拖拽选择要提取文字的区域，按 Esc 取消';
         Object.assign(hint.style, {
           position: 'absolute',
@@ -100,6 +101,7 @@ export default defineContentScript({
         overlay.appendChild(selectionBox);
 
         const onDown = (event: MouseEvent) => {
+          if (event.button !== 0) return;
           start = { x: event.clientX, y: event.clientY };
           if (selectionBox) {
             selectionBox.style.display = 'block';
@@ -131,12 +133,20 @@ export default defineContentScript({
           finish(rect.width > 4 && rect.height > 4 ? rect : null);
         };
 
+        const onUpAny = (event: MouseEvent) => {
+          if (!start || event.button === 0) return;
+          finish(null, true);
+        };
+
         const onKey = (event: KeyboardEvent) => {
           if (event.key !== 'Escape') return;
           event.preventDefault();
           event.stopPropagation();
           finish(null);
         };
+
+        // 切走标签页 / 窗口失焦时清理残留遮罩，避免鼠标在窗口外松开导致遮罩卡住
+        const onBlur = () => finish(null, true);
 
         // 让键盘焦点回到页面，避免焦点仍停留在输入框或侧边栏导致 Esc 无法触发
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -145,11 +155,20 @@ export default defineContentScript({
         document.addEventListener('mousedown', onDown);
         document.addEventListener('mousemove', onMove);
         document.addEventListener('mouseup', onUp);
+        document.addEventListener('mouseup', onUpAny);
         window.addEventListener('keydown', onKey, true);
+        window.addEventListener('blur', onBlur);
       });
     }
 
     async function cropSelection(rect: SelectionRect): Promise<string> {
+      // 遮罩已移除但合成器可能尚未重绘，等两帧再截图；后台标签页 rAF 可能暂停，需超时兜底
+      await Promise.race([
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }),
+        new Promise<void>((resolve) => setTimeout(resolve, 120)),
+      ]);
       const response = (await browser.runtime.sendMessage({ kind: 'captureVisible' })) as {
         ok: boolean;
         data?: { image: string };

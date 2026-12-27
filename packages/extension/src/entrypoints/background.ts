@@ -357,10 +357,31 @@ export default defineBackground(() => {
 
     // capture.ts 已作为内容脚本随页面自动注入，无需再动态 executeScript。
     await saveCaptureResult({ mode, text: '', capturing: true });
-    await browser.tabs.sendMessage(tab.id, { type: 'cancel-capture' }).catch(() => undefined);
-    void sendToTabOrThrow(tab.id, { type: 'start-capture', mode }).catch((e: Error) => {
-      void saveCaptureResult({ mode, text: '', error: e.message });
-    });
+    // 清理其它标签页可能残留的框选遮罩，避免切换标签后旧遮罩一直挂在那里
+    const tabs = await browser.tabs.query({}).catch(() => []);
+    await Promise.allSettled(
+      tabs.map((item) =>
+        item.id == null
+          ? Promise.resolve()
+          : browser.tabs.sendMessage(item.id, { type: 'cancel-capture' }).catch(() => undefined),
+      ),
+    );
+    void sendToTabOrThrow<{ ok?: boolean; error?: { message?: string } }>(tab.id, {
+      type: 'start-capture',
+      mode,
+    })
+      .then((response) => {
+        if (response && response.ok === false) {
+          void saveCaptureResult({
+            mode,
+            text: '',
+            error: response.error?.message || '截图失败，请刷新页面后重试',
+          });
+        }
+      })
+      .catch((e: Error) => {
+        void saveCaptureResult({ mode, text: '', error: e.message });
+      });
 
     return { ok: true, data: { started: true } };
   }
@@ -390,7 +411,7 @@ export default defineBackground(() => {
         body: mode === 'ocr' ? { image, mode } : { image },
         signal: controller.signal,
         timeoutMs: CAPTURE_REQUEST_TIMEOUT,
-      })).data as { text: string; source_text?: string };
+      })).data as { text: string; source_text?: string; warning?: string };
       if (active.cancelled) {
         return { ok: false, error: { code: 'CANCELLED', message: '已取消识别' } };
       }
@@ -401,7 +422,7 @@ export default defineBackground(() => {
           : mode === 'prompt'
             ? '提示词生成结果为空'
             : '未识别到文字');
-      await saveCaptureResult({ mode, text, sourceText: result.source_text });
+      await saveCaptureResult({ mode, text, sourceText: result.source_text, warning: result.warning });
       return { ok: true };
     } catch (e) {
       if (active.cancelled) {
@@ -723,16 +744,20 @@ export default defineBackground(() => {
     }
 
     if (msg.kind === 'captureVisible') {
-      return browser.tabs
-        .query({ active: true, currentWindow: true })
-        .then(async ([tab]) => {
-          if (tab?.windowId == null) {
+      // 优先使用发起框选的标签所在窗口，避免框选期间切换标签后截错页面
+      const windowId = sender?.tab?.windowId;
+      return (windowId == null
+        ? browser.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab?.windowId)
+        : Promise.resolve(windowId)
+      )
+        .then(async (targetWindowId) => {
+          if (targetWindowId == null) {
             return {
               ok: false,
               error: { code: 'NO_TAB', message: '无活动标签页' },
             } satisfies RuntimeResponse;
           }
-          const image = await browser.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+          const image = await browser.tabs.captureVisibleTab(targetWindowId, { format: 'png' });
           return { ok: true, data: { image } } satisfies RuntimeResponse;
         })
         .catch(

@@ -42,11 +42,13 @@ class TranslateBlocksResponse(BaseModel):
 class PromptRequest(BaseModel):
     image: str | None = Field(default=None, description="PNG 图片的 base64 data URL")
     text: str | None = Field(default=None, description="用于生成提示词的纯文本")
+    target_lang: str = Field(default="简体中文", min_length=1, description="提示词输出语言")
 
 
 class PromptResponse(BaseModel):
     text: str
     source_text: str | None = None
+    warning: str | None = None
 
 
 class ImageEnhanceRequest(BaseModel):

@@ -284,6 +284,8 @@ export interface CaptureResult {
   text: string;
   /** 翻译模式下的 OCR 原文。 */
   sourceText?: string;
+  /** 降级或回退提示（例如视觉模型不可用、已回退其它模型）。 */
+  warning?: string;
   error?: string;
   /** 已进入页面框选阶段，用于通知侧边栏显示截图提示。 */
   capturing?: boolean;

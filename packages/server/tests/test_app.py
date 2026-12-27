@@ -1560,8 +1560,12 @@ class OcrAndTranslateTestCase(unittest.TestCase):
 
     def test_prompt_route_returns_generated_prompt_and_source_text(self) -> None:
         with (
+            patch.object(tools_router, "_vision_candidates", return_value=[]),
             patch.object(tools_router, "extract_text", return_value="一只橘猫在窗台晒太阳"),
-            patch.object(tools_router, "_generate_prompt", return_value="一只橘猫在城市窗台晒太阳，暖色阳光") as generate,
+            patch.object(
+                tools_router, "_generate_prompt_detail",
+                return_value=("一只橘猫在城市窗台晒太阳，暖色阳光", "gpt-4o-mini"),
+            ) as generate,
         ):
             response = tools_router.prompt(
                 PromptRequest(image=self.IMAGE),
@@ -1571,7 +1575,8 @@ class OcrAndTranslateTestCase(unittest.TestCase):
         self.assertEqual(response.source_text, "一只橘猫在窗台晒太阳")
         self.assertIn("橘猫", response.text)
         generate.assert_called_once_with(
-            "一只橘猫在窗台晒太阳", [], ServerSettings(api_token=PASSPHRASE), prefer_model=""
+            "一只橘猫在窗台晒太阳", [], ServerSettings(api_token=PASSPHRASE),
+            prefer_model="", target_lang="简体中文",
         )
 
     def test_prompt_route_requires_text(self) -> None:
@@ -1583,27 +1588,27 @@ class OcrAndTranslateTestCase(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.status_code, 400)
 
-    def test_prompt_recognizes_image_content_before_generating(self) -> None:
+    def test_prompt_generates_directly_from_image_with_vision(self) -> None:
         with (
+            patch.object(tools_router, "_vision_candidates", return_value=[("url", "k", "gpt-4o-mini", False)]),
             patch.object(
-                tools_router, "_recognize_image", return_value="一只橘猫在窗台晒太阳"
-            ) as recognize,
-            patch.object(tools_router, "extract_text", return_value=""),
-            patch.object(
-                tools_router, "_generate_prompt", return_value="窗台橘猫提示词"
-            ) as generate,
+                tools_router, "extract_text",
+                return_value="一只橘猫在窗台晒太阳\n登录\n广告\nhttps://example.com",
+            ),
+            patch.object(tools_router, "_prompt_from_vision", return_value="窗台橘猫提示词") as vision,
+            patch.object(tools_router, "_generate_prompt_detail") as generate,
         ):
             response = tools_router.prompt(
                 PromptRequest(image=self.IMAGE),
                 db=None,
                 config=ServerSettings(api_token=PASSPHRASE),
             )
-        recognize.assert_called_once()
-        generate.assert_called_once_with(
-            "一只橘猫在窗台晒太阳", [], ServerSettings(api_token=PASSPHRASE), prefer_model=""
-        )
+        vision.assert_called_once()
+        self.assertEqual(vision.call_args.args[1], "一只橘猫在窗台晒太阳")
+        generate.assert_not_called()
         self.assertEqual(response.source_text, "一只橘猫在窗台晒太阳")
         self.assertEqual(response.text, "窗台橘猫提示词")
+        self.assertIsNone(response.warning)
 
     def test_translate_route_without_model_reports_clear_error(self) -> None:
         with patch.object(
@@ -2828,7 +2833,6 @@ class PromptVisionTestCase(unittest.TestCase):
         self.assertEqual([item[2] for item in candidates], [
             "qwen2.5vl:7b",
             "gpt-4o-mini",
-            "deepseek-flash",
         ])
 
     def test_vision_completion_falls_back_to_vision_provider_with_long_timeout(self) -> None:
@@ -2836,19 +2840,19 @@ class PromptVisionTestCase(unittest.TestCase):
 
         providers = [
             ProviderRead(
-                id="p-ds",
-                type="official",
-                name="DeepSeek",
-                baseUrl="https://api.deepseek.com",
-                model="deepseek-flash",
-                apiKey="sk-ds",
-            ),
-            ProviderRead(
                 id="p-openai",
                 type="official",
                 name="OpenAI",
                 baseUrl="https://api.openai.com/v1",
                 model="gpt-4o-mini",
+                apiKey="sk-openai",
+            ),
+            ProviderRead(
+                id="p-openai-2",
+                type="official",
+                name="OpenAI 4.1",
+                baseUrl="https://api.openai.com/v1",
+                model="gpt-4.1-mini",
                 apiKey="sk-openai",
             ),
         ]
@@ -2906,7 +2910,8 @@ class PromptVisionTestCase(unittest.TestCase):
 
     def test_prompt_keeps_recognition_error_when_ocr_empty(self) -> None:
         with (
-            patch.object(tools_router, "_recognize_image", side_effect=RuntimeError("HTTP 402：账户余额不足")),
+            patch.object(tools_router, "_vision_candidates", return_value=[("url", "k", "gpt-4o-mini", False)]),
+            patch.object(tools_router, "_prompt_from_vision", side_effect=RuntimeError("HTTP 402：账户余额不足")),
             patch.object(tools_router, "extract_text", return_value=""),
         ):
             with self.assertRaises(HTTPException) as ctx:
@@ -2918,18 +2923,15 @@ class PromptVisionTestCase(unittest.TestCase):
         self.assertEqual(ctx.exception.status_code, 400)
         self.assertIn("账户余额不足", str(ctx.exception.detail))
 
-    def test_ocr_already_included_ignores_punctuation(self) -> None:
-        self.assertTrue(tools_router._ocr_already_included("截图：一只橘猫，在窗台晒太阳", "一只橘猫\n在窗台晒太阳"))
-        self.assertFalse(tools_router._ocr_already_included("一只橘猫在窗台", "报名截止日期：2026年9月1日"))
-
-    def test_missing_ocr_text_returns_only_uncovered_lines(self) -> None:
-        missing = tools_router._missing_ocr_text(
-            "一张网页截图，标题 hello world",
-            "标题\n报名截止日期：2026年9月1日",
+    def test_clean_ocr_text_drops_ui_noise_and_keeps_real_content(self) -> None:
+        self.assertEqual(
+            tools_router._clean_ocr_text(
+                "登录\n首页\n订单号A123456\n报名截止日期：2026年9月1日\n© 2026 Example\n广告"
+            ),
+            "订单号A123456\n报名截止日期：2026年9月1日",
         )
-        self.assertEqual(missing, "报名截止日期：2026年9月1日")
 
-    def test_vision_candidates_prefer_selected_model_only_when_vision_capable(self) -> None:
+    def test_vision_candidates_exclude_text_only_models(self) -> None:
         providers = [
             ProviderRead(
                 id="p-ds",
@@ -2951,11 +2953,12 @@ class PromptVisionTestCase(unittest.TestCase):
         text_selected = tools_router._vision_candidates(
             providers, ServerSettings(api_token=PASSPHRASE), prefer_model="deepseek-flash"
         )
-        self.assertEqual([item[2] for item in text_selected], ["gpt-4o-mini", "deepseek-flash"])
+        # 用户显式选中的模型即使不在视觉白名单里也先尝试，随后仍回退到已知视觉模型
+        self.assertEqual([item[2] for item in text_selected], ["deepseek-flash", "gpt-4o-mini"])
         vision_selected = tools_router._vision_candidates(
             providers, ServerSettings(api_token=PASSPHRASE), prefer_model="gpt-4o-mini"
         )
-        self.assertEqual([item[2] for item in vision_selected], ["gpt-4o-mini", "deepseek-flash"])
+        self.assertEqual([item[2] for item in vision_selected], ["gpt-4o-mini"])
 
     def test_chat_with_fallback_uses_selected_model_without_ollama(self) -> None:
         providers = [
@@ -3020,9 +3023,9 @@ class PromptVisionTestCase(unittest.TestCase):
             )
             with (
                 patch.object(tools_router, "_load_image_bytes", return_value=(b"\x00\x00\x00", "image/png")) as loader,
-                patch.object(tools_router, "_recognize_image", return_value="一只橘猫") as recognize,
+                patch.object(tools_router, "_vision_candidates", return_value=[("url", "k", "gpt-4o-mini", False)]),
+                patch.object(tools_router, "_prompt_from_vision", return_value="窗台橘猫提示词") as vision,
                 patch.object(tools_router, "extract_text", return_value="") as extract,
-                patch.object(tools_router, "_generate_prompt", return_value="窗台橘猫提示词") as generate,
             ):
                 result = tools_router.prompt(
                     PromptRequest(image="https://cdn.example.com/a.png"),
@@ -3031,9 +3034,258 @@ class PromptVisionTestCase(unittest.TestCase):
                 )
         self.assertEqual(result.text, "窗台橘猫提示词")
         loader.assert_called_once_with("https://cdn.example.com/a.png")
-        self.assertEqual(recognize.call_args.kwargs["prefer_model"], "gpt-4o-mini")
-        self.assertEqual(generate.call_args.kwargs["prefer_model"], "gpt-4o-mini")
-        self.assertEqual(recognize.call_args.args[0], extract.call_args.args[0])
+        self.assertEqual(vision.call_args.args[4], "gpt-4o-mini")
+        self.assertEqual(vision.call_args.args[0], extract.call_args.args[0])
+
+    def test_vision_candidates_prefer_selected_official_over_local(self) -> None:
+        providers = [
+            ProviderRead(
+                id="p-local", type="local", name="Ollama", baseUrl="http://127.0.0.1:11434",
+                model="qwen2.5vl:7b", apiKey="",
+            ),
+            ProviderRead(
+                id="p-openai", type="official", name="OpenAI",
+                baseUrl="https://api.openai.com/v1", model="gpt-4o-mini", apiKey="sk-openai",
+            ),
+        ]
+        selected = tools_router._vision_candidates(
+            providers, ServerSettings(api_token=PASSPHRASE), prefer_model="gpt-4o-mini"
+        )
+        self.assertEqual([item[2] for item in selected], ["gpt-4o-mini", "qwen2.5vl:7b"])
+        providers[0].baseUrl = "http://127.0.0.1:11434"
+        default = tools_router._vision_candidates(providers, ServerSettings(api_token=PASSPHRASE))
+        self.assertEqual([item[2] for item in default], ["qwen2.5vl:7b", "gpt-4o-mini"])
+        self.assertEqual(default[0][0], "http://127.0.0.1:11434/api/chat")
+
+    def test_is_vision_model_covers_new_families_without_text_only(self) -> None:
+        self.assertTrue(tools_router._is_vision_model("glm-4.6v"))
+        self.assertTrue(tools_router._is_vision_model("gpt-4.5"))
+        self.assertTrue(tools_router._is_vision_model("qwen3-vl:8b"))
+        self.assertFalse(tools_router._is_vision_model("deepseek-v3"))
+        self.assertFalse(tools_router._is_vision_model("deepseek-flash"))
+        self.assertFalse(tools_router._is_vision_model("qwen3:8b"))
+
+    def test_vision_once_local_sends_system_prompt_and_custom_endpoint(self) -> None:
+        with patch.object(tools_router, "_chat_completion", return_value="识别结果") as call:
+            result = tools_router._vision_once(
+                "http://127.0.0.1:11434/api/chat", "", "qwen2.5vl:7b",
+                "data:image/png;base64,AAAA", "image/png", "AAAA",
+                "只输出识别内容", "请识别图片", False, is_local=True,
+            )
+        self.assertEqual(result, "识别结果")
+        self.assertEqual(call.call_args.args[0], "http://127.0.0.1:11434/api/chat")
+        messages = call.call_args.args[1]["messages"]
+        self.assertEqual(messages[0], {"role": "system", "content": "只输出识别内容"})
+        self.assertEqual(messages[1]["images"], ["AAAA"])
+
+    def test_vision_completion_respects_total_budget(self) -> None:
+        providers = [
+            ProviderRead(
+                id="p-openai", type="official", name="OpenAI",
+                baseUrl="https://api.openai.com/v1", model="gpt-4o-mini", apiKey="sk-openai",
+            )
+        ]
+        with (
+            patch.object(tools_router.time, "monotonic", side_effect=[100.0, 300.0]),
+            patch.object(tools_router, "_image_parts", return_value=("data:image/png;base64,AAAA", "image/png", "AAAA")),
+            patch.object(tools_router, "_vision_once") as once,
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                tools_router._vision_completion(
+                    "data:image/png;base64,AAAA", "识别", "请识别", "图片识别", providers,
+                    ServerSettings(api_token=PASSPHRASE),
+                )
+        once.assert_not_called()
+        self.assertIn("已超过视觉识别总时间预算", str(ctx.exception))
+
+    def test_chat_with_fallback_retries_other_models_and_keeps_real_error(self) -> None:
+        import io
+        import urllib.error
+
+        providers = [
+            ProviderRead(
+                id="p-openai", type="official", name="OpenAI",
+                baseUrl="https://api.openai.com/v1", model="gpt-4o-mini", apiKey="sk-openai",
+            ),
+            ProviderRead(
+                id="p-local", type="local", name="Ollama", baseUrl="", model="qwen3:8b", apiKey="",
+            ),
+            ProviderRead(
+                id="p-openai-2", type="official", name="OpenAI 4.1",
+                baseUrl="https://api.openai.com/v1", model="gpt-4.1-mini", apiKey="sk-openai",
+            ),
+        ]
+
+        def fake_call(url: str, payload: dict, headers: dict | None = None, timeout: int = 20) -> str:
+            if payload["model"] == "gpt-4o-mini":
+                raise urllib.error.HTTPError(
+                    url, 402, "Payment Required", {},
+                    io.BytesIO(json.dumps({"error": {"message": "账户余额不足"}}, ensure_ascii=False).encode("utf-8")),
+                )
+            if payload["model"] == "qwen3:8b":
+                raise urllib.error.URLError("connection refused")
+            return "窗台橘猫提示词"
+
+        with patch.object(tools_router, "_chat_completion", side_effect=fake_call) as call:
+            result = tools_router._chat_with_fallback(
+                tools_router.PROMPT_SYSTEM, "一只橘猫", "提示词生成", providers,
+                ServerSettings(api_token=PASSPHRASE), prefer_model="gpt-4o-mini",
+            )
+        self.assertEqual(result, "窗台橘猫提示词")
+        self.assertEqual(call.call_count, 3)
+
+        def fail_all(url: str, payload: dict, headers: dict | None = None, timeout: int = 20) -> str:
+            raise urllib.error.HTTPError(
+                url, 402, "Payment Required", {},
+                io.BytesIO(json.dumps({"error": {"message": "账户余额不足"}}, ensure_ascii=False).encode("utf-8")),
+            )
+
+        with patch.object(tools_router, "_chat_completion", side_effect=fail_all):
+            with self.assertRaises(RuntimeError) as ctx:
+                tools_router._chat_with_fallback(
+                    tools_router.PROMPT_SYSTEM, "一只橘猫", "提示词生成", providers,
+                    ServerSettings(api_token=PASSPHRASE), prefer_model="gpt-4o-mini",
+                )
+        self.assertIn("402", str(ctx.exception))
+        self.assertIn("账户余额不足", str(ctx.exception))
+
+    def test_chat_with_fallback_respects_total_budget(self) -> None:
+        providers = [
+            ProviderRead(
+                id="p-openai", type="official", name="OpenAI",
+                baseUrl="https://api.openai.com/v1", model="gpt-4o-mini", apiKey="sk-openai",
+            )
+        ]
+        with (
+            patch.object(tools_router.time, "monotonic", side_effect=[100.0, 300.0]),
+            patch.object(tools_router, "_chat_completion") as call,
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                tools_router._chat_with_fallback(
+                    tools_router.PROMPT_SYSTEM, "一只橘猫", "提示词生成", providers,
+                    ServerSettings(api_token=PASSPHRASE),
+                )
+        call.assert_not_called()
+        self.assertIn("已超过文本生成总时间预算", str(ctx.exception))
+
+    def test_image_parts_reuses_existing_data_url(self) -> None:
+        with patch.object(tools_router, "_load_image_bytes", side_effect=AssertionError("不应重复解码")):
+            self.assertEqual(
+                tools_router._image_parts("data:image/png;base64,AAAA"),
+                ("data:image/png;base64,AAAA", "image/png", "AAAA"),
+            )
+
+    def test_prompt_reports_real_generation_error(self) -> None:
+        with (
+            patch.object(tools_router, "_vision_candidates", return_value=[]),
+            patch.object(tools_router, "extract_text", return_value="一只橘猫"),
+            patch.object(
+                tools_router, "_generate_prompt_detail",
+                side_effect=RuntimeError("没有可用的提示词生成模型：HTTP 402：账户余额不足"),
+            ),
+        ):
+            with self.assertRaises(HTTPException) as ctx:
+                tools_router.prompt(
+                    PromptRequest(image="data:image/png;base64,AAAA"),
+                    db=None,
+                    config=ServerSettings(api_token=PASSPHRASE),
+                )
+        self.assertEqual(ctx.exception.status_code, 502)
+        self.assertIn("402", str(ctx.exception.detail))
+        self.assertIn("账户余额不足", str(ctx.exception.detail))
+        self.assertNotIn("没有可用的提示词生成模型", ctx.exception.detail["message"])
+
+    def test_prompt_warns_when_vision_falls_back_to_ocr(self) -> None:
+        with (
+            patch.object(tools_router, "_vision_candidates", return_value=[("url", "k", "gpt-4o-mini", False)]),
+            patch.object(tools_router, "_prompt_from_vision", side_effect=RuntimeError("HTTP 402：账户余额不足")),
+            patch.object(tools_router, "extract_text", return_value="订单号A123456"),
+            patch.object(
+                tools_router, "_generate_prompt_detail",
+                return_value=("订单号提示词", "gpt-4.1-mini"),
+            ),
+        ):
+            result = tools_router.prompt(
+                PromptRequest(image="data:image/png;base64,AAAA"),
+                db=None,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertEqual(result.text, "订单号提示词")
+        self.assertIn("视觉模型不可用", result.warning or "")
+        self.assertIn("已使用 OCR 文字生成提示词", result.warning or "")
+
+    def test_prompt_warns_when_selected_model_downgraded(self) -> None:
+        engine = create_engine("sqlite://")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            save_settings(
+                session,
+                SettingsWrite(
+                    general={
+                        "providers": [
+                            {
+                                "id": "p-openai", "type": "official", "name": "OpenAI",
+                                "baseUrl": "https://api.openai.com/v1",
+                                "model": "gpt-4o-mini", "apiKey": "sk-openai",
+                            }
+                        ]
+                    },
+                    model={
+                        "model": "gpt-4o-mini", "reasoningLevel": "",
+                        "configs": [{"id": "m1", "model": "gpt-4o-mini", "reasoningLevel": ""}],
+                    },
+                    shortcuts=[],
+                ),
+                PASSPHRASE,
+            )
+            with (
+                patch.object(tools_router, "_vision_candidates", return_value=[]),
+                patch.object(tools_router, "extract_text", return_value="一只橘猫"),
+                patch.object(
+                    tools_router, "_generate_prompt_detail",
+                    return_value=("窗台橘猫提示词", "qwen3:8b"),
+                ),
+            ):
+                result = tools_router.prompt(
+                    PromptRequest(image="data:image/png;base64,AAAA"),
+                    db=session,
+                    config=ServerSettings(api_token=PASSPHRASE),
+                )
+        self.assertIn("已回退 qwen3:8b", result.warning or "")
+
+    def test_prompt_respects_target_lang(self) -> None:
+        with (
+            patch.object(tools_router, "_vision_candidates", return_value=[("url", "k", "gpt-4o-mini", False)]),
+            patch.object(tools_router, "extract_text", return_value=""),
+            patch.object(tools_router, "_prompt_from_vision", return_value="A prompt about an orange cat") as vision,
+        ):
+            result = tools_router.prompt(
+                PromptRequest(image="data:image/png;base64,AAAA", target_lang="English"),
+                db=None,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertEqual(result.text, "A prompt about an orange cat")
+        self.assertEqual(vision.call_args.args[5], "English")
+
+    def test_vision_candidates_include_explicitly_selected_new_model(self) -> None:
+        providers = [
+            ProviderRead(
+                id="p-new", type="official", name="NewVision",
+                baseUrl="https://api.example.com/v1", model="future-mm-1",
+                apiKey="sk-new",
+            ),
+            ProviderRead(
+                id="p-ds", type="official", name="DeepSeek",
+                baseUrl="https://api.deepseek.com", model="deepseek-flash", apiKey="sk-ds",
+            ),
+        ]
+        candidates = tools_router._vision_candidates(
+            providers, ServerSettings(api_token=PASSPHRASE), prefer_model="future-mm-1"
+        )
+        self.assertEqual([item[2] for item in candidates], ["future-mm-1"])
+        self.assertEqual(
+            tools_router._vision_candidates(providers, ServerSettings(api_token=PASSPHRASE)), []
+        )
 
 
 if __name__ == "__main__":
