@@ -3417,6 +3417,28 @@ class PromptVisionTestCase(unittest.TestCase):
         user_prompt = completion.call_args.args[2]
         self.assertEqual(user_prompt.count("x"), tools_router.OCR_MAX_PROMPT_CHARS)
 
+    def test_chat_completion_reads_array_content_in_choices(self) -> None:
+        import io
+
+        class FakeResponse(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+
+        body = json.dumps(
+            {"choices": [{"message": {"content": [{"type": "text", "text": "你好"}]}}]}
+        ).encode("utf-8")
+        with patch.object(tools_router.urllib.request, "urlopen", return_value=FakeResponse(body)):
+            self.assertEqual(tools_router._chat_completion("https://api.example.com/v1", {}), "你好")
+
+    def test_describe_upstream_error_handles_empty_error_body(self) -> None:
+        import urllib.error
+
+        exc = urllib.error.HTTPError("https://api.example.com", 402, "Payment Required", {}, None)
+        self.assertIn("402", tools_router._describe_upstream_error(exc))
+
     def test_stage_time_budgets_fit_extension_timeout(self) -> None:
         total = (
             tools_router.OCR_TIMEOUT

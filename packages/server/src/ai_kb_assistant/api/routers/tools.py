@@ -187,7 +187,10 @@ def _brief_http_error(raw: str) -> str:
 
 def _describe_upstream_error(exc: Exception) -> str:
     if isinstance(exc, urllib.error.HTTPError):
-        raw = exc.read().decode("utf-8", errors="replace")
+        try:
+            raw = exc.read().decode("utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError):
+            raw = ""
         return f"HTTP {exc.code}：{_brief_http_error(raw)}"
     if isinstance(exc, TimeoutError):
         return "请求超时"
@@ -244,19 +247,24 @@ def _chat_completion(
     with urllib.request.urlopen(request, timeout=timeout) as response:
         body = json.loads(response.read().decode("utf-8"))
 
-    blocks = body.get("content")
-    if isinstance(blocks, list):
-        return "".join(
-            str(block.get("text", ""))
-            for block in blocks
-            if isinstance(block, dict) and block.get("type") == "text"
-        ).strip()
+    def _content_text(content: Any) -> str:
+        # 兼容 content 为字符串或 [{type: "text", text: "..."}] 数组的 OpenAI 兼容实现
+        if isinstance(content, list):
+            return "".join(
+                str(block.get("text", ""))
+                for block in content
+                if isinstance(block, dict) and block.get("type", "text") == "text"
+            ).strip()
+        return str(content or "").strip()
+
+    if "content" in body:
+        return _content_text(body.get("content"))
     choices = body.get("choices")
     if isinstance(choices, list) and choices:
         message = choices[0].get("message", {})
-        return str(message.get("content", "")).strip()
+        return _content_text(message.get("content", "") if isinstance(message, dict) else "")
     message = body.get("message", {})
-    return str(message.get("content", "")).strip()
+    return _content_text(message.get("content", "") if isinstance(message, dict) else "")
 
 
 TRANSLATE_SYSTEM = (
@@ -347,9 +355,9 @@ def _text_candidates(
             official.append((item.baseUrl, item.apiKey or cfg.official_api_key or "", item.model))
     if cfg.official_base_url and cfg.official_api_key and cfg.official_model:
         official.append((cfg.official_base_url, cfg.official_api_key, cfg.official_model))
-    seen = {(base_url, model) for base_url, _, model, _ in candidates}
+    seen = {(base_url, api_key, model) for base_url, api_key, model, _ in candidates}
     for base_url, api_key, model in official:
-        key = (base_url, model)
+        key = (base_url, api_key, model)
         if key in seen:
             continue
         seen.add(key)
@@ -563,9 +571,9 @@ def _vision_candidates(
     if local is not None and _is_vision_model(local[1]):
         candidates.append((local[0], "", local[1], True))
 
-    seen = {(base_url, model) for base_url, _, model, _ in candidates}
+    seen = {(base_url, api_key, model) for base_url, api_key, model, _ in candidates}
     for base_url, api_key, model in official:
-        key = (base_url, model)
+        key = (base_url, api_key, model)
         if key in seen:
             continue
         seen.add(key)

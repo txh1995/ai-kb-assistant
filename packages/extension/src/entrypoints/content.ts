@@ -224,14 +224,12 @@ function collectTranslateBlocks(): string[] {
   clearPageTranslations();
   const candidates = Array.from(document.querySelectorAll(TRANSLATE_BLOCK_SELECTOR)) as HTMLElement[];
   const blocks: { el: HTMLElement; text: string }[] = [];
-  const seen = new Set<string>();
   for (const el of candidates) {
     if (blocks.length >= MAX_TRANSLATE_BLOCKS) break;
     if (!isVisible(el) || el.querySelector(TRANSLATE_BLOCK_SELECTOR)) continue;
     // 超长单段截断后再翻译，避免一次请求超出模型上下文或时间预算
     const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 3000);
-    if (!shouldTranslateText(el, text) || seen.has(text)) continue;
-    seen.add(text);
+    if (!shouldTranslateText(el, text)) continue;
     blocks.push({ el, text });
   }
   pageTranslateBlocks = blocks.map((item) => item.el);
