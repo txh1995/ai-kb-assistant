@@ -28,6 +28,7 @@ class TranslateRequest(BaseModel):
 class TranslateResponse(BaseModel):
     text: str
     source_text: str | None = None
+    warning: str | None = None
 
 
 class TranslateBlocksRequest(BaseModel):

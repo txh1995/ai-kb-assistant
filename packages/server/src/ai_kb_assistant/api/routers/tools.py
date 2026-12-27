@@ -439,17 +439,6 @@ def _chat_with_fallback(
     )[0]
 
 
-def _translate_text(
-    text: str,
-    target_lang: str,
-    providers: Sequence[ProviderRead] | None = None,
-    config: AppSettings | None = None,
-) -> str:
-    return _chat_with_fallback(
-        TRANSLATE_SYSTEM.format(target_lang=target_lang), text, "翻译", providers, config
-    )
-
-
 def _generate_prompt_detail(
     text: str,
     providers: Sequence[ProviderRead] | None = None,
@@ -729,19 +718,21 @@ def _prompt_from_vision(
     )
 
 
+def _bounded_ocr_text(image: str) -> str:
+    """在有限时间内执行本地 OCR 并过滤低置信度行；超时或失败返回空串。"""
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        future = pool.submit(extract_text, image, min_score=OCR_MIN_SCORE)
+        return future.result(timeout=OCR_TIMEOUT).strip()
+    except (Exception, FuturesTimeoutError):  # noqa: BLE001 - OCR 失败时交由调用方降级
+        return ""
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
 def _extract_source(image: str | None, text: str | None, empty_message: str) -> str:
-    """从图片 OCR 或纯文本中解析待处理文本，并统一转换识别失败与空输入错误。"""
-    source = text
-    if image:
-        try:
-            source = extract_text(image)
-        except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
-            raise api_error(
-                status.HTTP_502_BAD_GATEWAY,
-                "OCR_UNAVAILABLE",
-                "文字识别服务暂时不可用，请检查本地 OCR 模型",
-                str(exc),
-            ) from exc
+    """从图片 OCR 或纯文本中解析待处理文本，并统一转换空输入错误。"""
+    source = _bounded_ocr_text(image) if image else text
     if not source or not source.strip():
         raise api_error(status.HTTP_400_BAD_REQUEST, "EMPTY_INPUT", empty_message)
     return source.strip()
@@ -758,14 +749,6 @@ def ocr(payload: OcrRequest) -> OcrResponse:
             "文字识别服务暂时不可用，请检查本地 OCR 模型",
             str(exc),
         ) from exc
-
-
-def _official_context(
-    db: DBSession | None,
-    config: AppSettings | None,
-) -> tuple[list[ProviderRead], AppSettings]:
-    providers, cfg, _model = _official_context_with_model(db, config)
-    return providers, cfg
 
 
 def _official_context_with_model(
@@ -788,10 +771,17 @@ def translate(
     db: DBSession | None = Depends(get_session),
     config: AppSettings | None = Depends(get_settings),
 ) -> TranslateResponse:
-    providers, cfg = _official_context(db, config)
+    providers, cfg, prefer_model = _official_context_with_model(db, config)
     source = _extract_source(payload.image, payload.text, "未识别到可翻译的文字")
     try:
-        translated = _translate_text(source, payload.target_lang, providers, cfg)
+        translated, used_model = _chat_with_fallback_detail(
+            TRANSLATE_SYSTEM.format(target_lang=payload.target_lang),
+            source,
+            "翻译",
+            providers,
+            cfg,
+            prefer_model=prefer_model,
+        )
     except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
         reason = _describe_upstream_error(exc).removeprefix("没有可用的翻译模型：")
         raise api_error(
@@ -801,7 +791,12 @@ def translate(
             str(exc),
         ) from exc
 
-    return TranslateResponse(text=translated, source_text=source)
+    warning = (
+        f"所选模型 {prefer_model} 不可用，已回退 {used_model} 完成翻译"
+        if prefer_model and used_model != prefer_model
+        else None
+    )
+    return TranslateResponse(text=translated, source_text=source, warning=warning)
 
 
 NUMBERED_TRANSLATION_LINE = re.compile(r"^\s*(\d+)\s*[|｜.、:：]\s*(.*)$")
@@ -836,7 +831,7 @@ def translate_blocks(
     config: AppSettings | None = Depends(get_settings),
 ) -> TranslateBlocksResponse:
     """按段批量翻译页面正文，返回与输入顺序和数量一致的结果。"""
-    providers, cfg = _official_context(db, config)
+    providers, cfg, prefer_model = _official_context_with_model(db, config)
     numbered = "\n".join(f"{index}|{text}" for index, text in enumerate(payload.blocks))
     try:
         output = _chat_with_fallback(
@@ -845,6 +840,7 @@ def translate_blocks(
             "翻译",
             providers,
             cfg,
+            prefer_model=prefer_model,
         )
     except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
         reason = _describe_upstream_error(exc).removeprefix("没有可用的翻译模型：")
@@ -893,15 +889,7 @@ def prompt(
                 "IMAGE_FETCH_FAILED",
                 f"获取截图内容失败：{exc}",
             ) from exc
-        pool = ThreadPoolExecutor(max_workers=1)
-        try:
-            # RapidOCR 无内置超时，限制在独立线程中执行，避免拖垮整个 180s 请求
-            future = pool.submit(extract_text, image_data_url, min_score=OCR_MIN_SCORE)
-            ocr_text = _clean_ocr_text(future.result(timeout=OCR_TIMEOUT))
-        except (Exception, FuturesTimeoutError):  # noqa: BLE001 - 无 OCR 时仍可直接使用视觉模型
-            ocr_text = ""
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+        ocr_text = _clean_ocr_text(_bounded_ocr_text(image_data_url))
         # 有视觉模型时直接基于原图生成提示词，避免先转述文字再二次加工丢失细节
         if _vision_candidates(providers, cfg, prefer_model=prefer_model):
             try:

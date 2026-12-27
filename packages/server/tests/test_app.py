@@ -1678,6 +1678,80 @@ class OcrAndTranslateTestCase(unittest.TestCase):
         self.assertEqual(headers["Authorization"], "Bearer sk-openai")
         self.assertEqual(payload["model"], "gpt-4o-mini")
 
+    def test_translate_reuses_selected_model_and_warns_on_downgrade(self) -> None:
+        import io
+        import urllib.error
+
+        engine = create_engine("sqlite://")
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as session:
+            save_settings(
+                session,
+                SettingsWrite(
+                    general={
+                        "providers": [
+                            {
+                                "id": "p-openai", "type": "official", "name": "OpenAI",
+                                "baseUrl": "https://api.openai.com/v1",
+                                "model": "gpt-4o-mini", "apiKey": "sk-openai",
+                            },
+                            {
+                                "id": "p-openai-2", "type": "official", "name": "OpenAI 4.1",
+                                "baseUrl": "https://api.openai.com/v1",
+                                "model": "gpt-4.1-mini", "apiKey": "sk-openai",
+                            },
+                        ]
+                    },
+                    model={
+                        "model": "gpt-4o-mini", "reasoningLevel": "",
+                        "configs": [{"id": "m1", "model": "gpt-4o-mini", "reasoningLevel": ""}],
+                    },
+                    shortcuts=[],
+                ),
+                PASSPHRASE,
+            )
+
+            def fake_chat(url: str, payload: dict, headers: dict | None = None) -> str:
+                if payload["model"] == "gpt-4o-mini":
+                    raise urllib.error.HTTPError(
+                        url, 402, "Payment Required", {},
+                        io.BytesIO(b'{"error":{"message":"balance"}}'),
+                    )
+                return "你好"
+
+            with (
+                patch.object(tools_router, "extract_text", return_value="Hello"),
+                patch.object(tools_router, "_chat_completion", side_effect=fake_chat),
+            ):
+                response = tools_router.translate(
+                    TranslateRequest(text="Hello"),
+                    db=session,
+                    config=ServerSettings(api_token=PASSPHRASE),
+                )
+        self.assertEqual(response.text, "你好")
+        self.assertIn("已回退 gpt-4.1-mini", response.warning or "")
+
+    def test_translate_ocr_is_bounded(self) -> None:
+        import time
+
+        def slow_ocr(*args, **kwargs) -> str:
+            time.sleep(0.3)
+            return "Hello"
+
+        with (
+            patch.object(tools_router, "OCR_TIMEOUT", 0.01),
+            patch.object(tools_router, "extract_text", side_effect=slow_ocr),
+        ):
+            start = time.monotonic()
+            with self.assertRaises(HTTPException) as ctx:
+                tools_router.translate(
+                    TranslateRequest(image=self.IMAGE),
+                    db=None,
+                    config=ServerSettings(api_token=PASSPHRASE),
+                )
+        self.assertLess(time.monotonic() - start, 0.25)
+        self.assertEqual(ctx.exception.status_code, 400)
+
     def test_translate_blocks_preserves_order_and_count(self) -> None:
         with patch.object(
             tools_router, "_chat_with_fallback", return_value="0|你好\n1|世界\n2|欢迎"
