@@ -786,6 +786,13 @@ function ensurePagePopupStyle(): void {
   (document.head ?? document.documentElement).appendChild(style);
 }
 
+/** 页面内取消操作时通知侧边栏同步重置菜单激活状态。 */
+function notifyUiCancel(reason: string): void {
+  void browser.storage.local
+    .set({ uiCancelSignal: { reason, updatedAt: Date.now() } })
+    .catch(() => undefined);
+}
+
 function closePagePopup(): void {
   pagePopup?.remove();
   pagePopup = null;
@@ -911,7 +918,10 @@ function showPagePopup(options: PagePopupOptions): void {
     if (pagePopup && !pagePopup.contains(event.target as Node)) closePagePopup();
   };
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') closePagePopup();
+    if (event.key === 'Escape') {
+      closePagePopup();
+      if (options.onClose) notifyUiCancel('image-enhance');
+    }
   };
   document.addEventListener('mousedown', onMouseDown, true);
   document.addEventListener('keydown', onKeyDown, true);
@@ -995,8 +1005,110 @@ function getPickTarget(target: EventTarget | null): ImagePickTarget | null {
   return null;
 }
 
+let imageContextMenu: HTMLDivElement | null = null;
+let imageContextMenuCleanup: (() => void) | null = null;
+
+function closeImageContextMenu(): void {
+  imageContextMenu?.remove();
+  imageContextMenu = null;
+  imageContextMenuCleanup?.();
+  imageContextMenuCleanup = null;
+}
+
+/** 当网站自定义右键菜单屏蔽浏览器原生菜单时，提供扩展内置的图片操作菜单。 */
+function showImageContextMenu(x: number, y: number, pick: ImagePickTarget): void {
+  closeImageContextMenu();
+  const menu = document.createElement('div');
+  Object.assign(menu.style, {
+    position: 'fixed',
+    zIndex: '2147483647',
+    minWidth: '176px',
+    padding: '4px',
+    borderRadius: '8px',
+    border: '1px solid #e6ebef',
+    background: '#ffffff',
+    color: '#374151',
+    boxShadow: '0 8px 24px rgba(17, 24, 39, 0.18)',
+    font: '12px/1.5 "Microsoft YaHei", "微软雅黑", sans-serif',
+  });
+  const header = document.createElement('div');
+  header.textContent = 'AI Assistant';
+  Object.assign(header.style, {
+    padding: '4px 8px',
+    color: '#8a97a6',
+    fontSize: '11px',
+    fontWeight: '600',
+  });
+  const action = document.createElement('button');
+  action.type = 'button';
+  action.textContent = '图片高清修复并下载';
+  Object.assign(action.style, {
+    display: 'block',
+    width: '100%',
+    padding: '7px 8px',
+    border: 'none',
+    borderRadius: '5px',
+    background: 'transparent',
+    color: '#374151',
+    fontSize: '12px',
+    textAlign: 'left',
+    cursor: 'pointer',
+  });
+  action.addEventListener('mouseenter', () => {
+    action.style.background = '#eaf7ef';
+    action.style.color = '#218a4c';
+  });
+  action.addEventListener('mouseleave', () => {
+    action.style.background = 'transparent';
+    action.style.color = '#374151';
+  });
+  action.addEventListener('click', () => {
+    const rect = pick.element.getBoundingClientRect();
+    const anchor = { left: rect.left, top: rect.top, bottom: rect.bottom };
+    closeImageContextMenu();
+    if (pick.imageUrl) void startImageEnhance(pick.imageUrl, anchor);
+    else startImagePicker();
+  });
+  menu.append(header, action);
+  document.body.appendChild(menu);
+  const margin = 8;
+  const left = Math.max(margin, Math.min(x, window.innerWidth - menu.offsetWidth - margin));
+  const top = Math.max(margin, Math.min(y, window.innerHeight - menu.offsetHeight - margin));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  imageContextMenu = menu;
+
+  const onMouseDown = (event: MouseEvent) => {
+    if (imageContextMenu && !imageContextMenu.contains(event.target as Node)) {
+      closeImageContextMenu();
+      notifyUiCancel('image-context-menu');
+    }
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      closeImageContextMenu();
+      notifyUiCancel('image-context-menu');
+    }
+  };
+  const onDismiss = () => {
+    closeImageContextMenu();
+    notifyUiCancel('image-context-menu');
+  };
+  document.addEventListener('mousedown', onMouseDown, true);
+  document.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('scroll', onDismiss, true);
+  window.addEventListener('resize', onDismiss);
+  imageContextMenuCleanup = () => {
+    document.removeEventListener('mousedown', onMouseDown, true);
+    document.removeEventListener('keydown', onKeyDown, true);
+    window.removeEventListener('scroll', onDismiss, true);
+    window.removeEventListener('resize', onDismiss);
+  };
+}
+
 /** 在页面上进入图片选择模式：悬停高亮图片，点击选中后开始高清修复并下载。 */
 function startImagePicker(): void {
+  closeImageContextMenu();
   stopImagePicker();
   closePagePopup();
   // 侧边栏有焦点时页面 document 收不到 ESC，先抢回页面焦点
@@ -1100,6 +1212,7 @@ function startImagePicker(): void {
     event.preventDefault();
     event.stopPropagation();
     stopImagePicker();
+    notifyUiCancel('image-picker');
   };
   document.addEventListener('mousemove', onMove, true);
   document.addEventListener('click', onClick, true);
@@ -1340,10 +1453,21 @@ export default defineContentScript({
         const pick = getPickTarget(event.target);
         if (!pick) {
           contextImageAnchor = null;
+          closeImageContextMenu();
           return;
         }
         const rect = pick.element.getBoundingClientRect();
         contextImageAnchor = { left: rect.left, top: rect.top, bottom: rect.bottom };
+        // 网站自定义右键菜单通常调用 preventDefault 屏蔽浏览器原生菜单（含扩展 contextMenus）。
+        // 等待页面同步事件处理完成后判断：仅在原生菜单被屏蔽时展示扩展内置菜单，避免重复。
+        const menuEvent = event;
+        window.setTimeout(() => {
+          if (!menuEvent.defaultPrevented) {
+            closeImageContextMenu();
+            return;
+          }
+          showImageContextMenu(menuEvent.clientX, menuEvent.clientY, pick);
+        }, 0);
       },
       true,
     );

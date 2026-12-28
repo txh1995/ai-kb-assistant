@@ -507,9 +507,18 @@ onMounted(async () => {
       if (closedAt && closedAt > pageTranslateStartedAt) {
         translatePageToken += 1;
         pageTranslating.value = false;
+        activeMenu.value = 'new';
+        captureMode.value = null;
         if (captureResult.value?.origin === 'page') captureResult.value = null;
         translatePageError.value = '';
       }
+    }
+    if (changes.uiCancelSignal) {
+      // 页面内按 Esc 取消选图、右键菜单或修复任务时，同步退出菜单激活态
+      activeMenu.value = 'new';
+      captureMode.value = null;
+      imageEnhanceError.value = '';
+      translatePageError.value = '';
     }
     const updated = changes.settings?.newValue as Settings | undefined;
     if (updated) {
