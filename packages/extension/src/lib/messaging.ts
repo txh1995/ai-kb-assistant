@@ -42,7 +42,7 @@ export type RuntimeRequest =
   | { kind: 'cancelImageEnhance' }
   | { kind: 'cancelBrowserPlan' }
   | { kind: 'translatePageInline' }
-  | { kind: 'clearPageTranslations' }
+  | { kind: 'clearPageTranslations'; fromPage?: boolean }
   | {
       kind: 'shortcut';
       action:

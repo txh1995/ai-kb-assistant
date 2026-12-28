@@ -210,30 +210,48 @@ function shouldTranslateText(el: HTMLElement, text: string): boolean {
   return true;
 }
 
-function clearPageTranslations(): void {
+function clearPageTranslations(fromBackground = false): void {
   document.querySelectorAll(`[${PAGE_TRANSLATION_ATTR}]`).forEach((node) => node.remove());
   pageTranslateBlocks = [];
   if (pageTranslateKeyListener) {
     window.removeEventListener('keydown', pageTranslateKeyListener, true);
     pageTranslateKeyListener = null;
   }
+  if (!fromBackground) {
+    // 页面内 closes / Esc 时同步通知后台中断仍在进行的分批翻译
+    void browser.runtime
+      .sendMessage({ kind: 'clearPageTranslations', fromPage: true })
+      .catch(() => undefined);
+  }
 }
 
 /** 提取页面上需要翻译的可见正文段落，供逐段翻译后插回对应文字下方。 */
-function collectTranslateBlocks(): string[] {
-  clearPageTranslations();
+function collectTranslateBlocks(): { blocks: string[]; truncated: boolean } {
+  clearPageTranslations(true);
   const candidates = Array.from(document.querySelectorAll(TRANSLATE_BLOCK_SELECTOR)) as HTMLElement[];
   const blocks: { el: HTMLElement; text: string }[] = [];
-  for (const el of candidates) {
-    if (blocks.length >= MAX_TRANSLATE_BLOCKS) break;
+  let breakIndex = -1;
+  for (let index = 0; index < candidates.length; index++) {
+    const el = candidates[index];
+    if (blocks.length >= MAX_TRANSLATE_BLOCKS) {
+      breakIndex = index;
+      break;
+    }
     if (!isVisible(el) || el.querySelector(TRANSLATE_BLOCK_SELECTOR)) continue;
     // 超长单段截断后再翻译，避免一次请求超出模型上下文或时间预算
     const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 3000);
     if (!shouldTranslateText(el, text)) continue;
     blocks.push({ el, text });
   }
+  const truncated =
+    breakIndex >= 0 &&
+    candidates.slice(breakIndex).some((el) => {
+      if (!isVisible(el) || el.querySelector(TRANSLATE_BLOCK_SELECTOR)) return false;
+      const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 3000);
+      return shouldTranslateText(el, text);
+    });
   pageTranslateBlocks = blocks.map((item) => item.el);
-  return blocks.map((item) => item.text);
+  return { blocks: blocks.map((item) => item.text), truncated };
 }
 
 function ensurePageTranslateEsc(): void {
@@ -248,12 +266,13 @@ function ensurePageTranslateEsc(): void {
 }
 
 /** 在原段落下方插入纯文本译文，不带额外边框/背景/字号，保持与原文对齐。 */
-function applyPageTranslations(translations: string[], offset = 0): void {
+function applyPageTranslations(translations: string[], offset = 0): number {
   const startIndex = Math.max(0, offset);
   const count = Math.max(
     0,
     Math.min(translations.length, pageTranslateBlocks.length - startIndex),
   );
+  let applied = 0;
   for (let index = 0; index < count; index++) {
     const text = translations[index]?.trim();
     if (!text) continue;
@@ -280,8 +299,9 @@ function applyPageTranslations(translations: string[], offset = 0): void {
     node.textContent = text;
     if (inlineTag) source.appendChild(node);
     else source.insertAdjacentElement('afterend', node);
+    applied += 1;
   }
-  if (!count) return;
+  if (!count) return 0;
   ensurePageTranslateEsc();
   document.querySelectorAll(`[${PAGE_TRANSLATION_CLOSE_ATTR}]`).forEach((node) => node.remove());
   const closeButton = document.createElement('button');
@@ -303,8 +323,9 @@ function applyPageTranslations(translations: string[], offset = 0): void {
     boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
     cursor: 'pointer',
   });
-  closeButton.addEventListener('click', clearPageTranslations);
+  closeButton.addEventListener('click', () => clearPageTranslations());
   document.body.appendChild(closeButton);
+  return applied;
 }
 
 function collectSnapshot(): BrowserPageSnapshot {
@@ -1375,18 +1396,18 @@ export default defineContentScript({
       }
       if (type === 'page-translate-collect') {
         try {
-          return Promise.resolve({ ok: true, blocks: collectTranslateBlocks() });
+          return Promise.resolve({ ok: true, ...collectTranslateBlocks() });
         } catch (error) {
           return Promise.resolve({ ok: false, error: (error as Error).message });
         }
       }
       if (type === 'page-translate-apply') {
         const payload = message as { translations?: string[]; offset?: number };
-        applyPageTranslations(payload.translations ?? [], payload.offset ?? 0);
-        return Promise.resolve({ ok: true });
+        const applied = applyPageTranslations(payload.translations ?? [], payload.offset ?? 0);
+        return Promise.resolve({ ok: true, applied });
       }
       if (type === 'page-translate-clear') {
-        clearPageTranslations();
+        clearPageTranslations(true);
         return Promise.resolve({ ok: true });
       }
       if (type === 'stop-image-picker') {

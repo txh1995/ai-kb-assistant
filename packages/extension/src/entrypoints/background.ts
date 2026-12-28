@@ -7,6 +7,7 @@ import {
   savePendingSelection,
 } from '../lib/storage';
 import type { CaptureMode, RuntimeRequest, RuntimeResponse } from '../lib/messaging';
+import { splitTranslationChunks } from '../lib/page-translation';
 import {
   HTTP_BASE,
   HttpError,
@@ -446,6 +447,7 @@ export default defineBackground(() => {
   const lastShortcutAt: Partial<Record<string, number>> = {};
   let pageTranslateAbort = false;
   let pageTranslateToken = 0;
+  let pageTranslateTabId: number | null = null;
 
   /** 统一执行快捷键动作，并对同一动作做短暂去重（避免 manifest 与内容脚本同时触发）。 */
   async function runShortcutAction(action: string): Promise<void> {
@@ -587,8 +589,10 @@ export default defineBackground(() => {
 
     if (msg.kind === 'translatePageInline') {
       return (async (): Promise<RuntimeResponse> => {
+        const previousTabId = pageTranslateTabId;
         const token = ++pageTranslateToken;
         pageTranslateAbort = false;
+        pageTranslateTabId = null;
         const deadline = Date.now() + 240000;
         const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
         if (tab?.id == null || !isSupportedPageUrl(tab.url)) {
@@ -600,10 +604,17 @@ export default defineBackground(() => {
             },
           };
         }
+        if (previousTabId != null && previousTabId !== tab.id) {
+          void browser.tabs
+            .sendMessage(previousTabId, { type: 'page-translate-clear' })
+            .catch(() => undefined);
+        }
+        pageTranslateTabId = tab.id;
         try {
           const collected = (await sendToTabWithInject(tab.id, {
             type: 'page-translate-collect',
-          })) as { ok?: boolean; blocks?: string[]; error?: string };
+          })) as { ok?: boolean; blocks?: string[]; truncated?: boolean; error?: string };
+          if (token !== pageTranslateToken) return { ok: true, data: { count: 0, failed: 0, truncated: false, cancelled: true } };
           if (!collected?.ok || !collected.blocks?.length) {
             return {
               ok: false,
@@ -614,20 +625,7 @@ export default defineBackground(() => {
             };
           }
           // 按段落数量与总字符数分批翻译，避免一次性请求导致模型漏段或超时
-          const chunks: { offset: number; blocks: string[] }[] = [];
-          let offset = 0;
-          while (offset < collected.blocks.length) {
-            let end = offset;
-            let chars = 0;
-            while (end < collected.blocks.length && end - offset < 30) {
-              const nextLength = collected.blocks[end].length;
-              if (end > offset && chars + nextLength > 1800) break;
-              chars += nextLength;
-              end += 1;
-            }
-            chunks.push({ offset, blocks: collected.blocks.slice(offset, end) });
-            offset = end;
-          }
+          const chunks = splitTranslationChunks(collected.blocks);
           let translated = 0;
           let failed = 0;
           let lastError = '';
@@ -640,13 +638,19 @@ export default defineBackground(() => {
                 { blocks: chunk.blocks },
                 120000,
               )) as { blocks: string[] };
-              if (pageTranslateAbort || token !== pageTranslateToken) break;
-              await browser.tabs.sendMessage(tab.id, {
+              if (pageTranslateAbort || token !== pageTranslateToken || Date.now() > deadline) break;
+              const applyResult = (await browser.tabs.sendMessage(tab.id, {
                 type: 'page-translate-apply',
                 translations: result.blocks,
                 offset: chunk.offset,
-              });
-              translated += result.blocks.length;
+              })) as { applied?: number } | undefined;
+              if (pageTranslateAbort || token !== pageTranslateToken) break;
+              if (!applyResult?.applied) {
+                failed += 1;
+                lastError = '页面内容已变化，整页译文无法继续写入，请重新发起整页翻译';
+                break;
+              }
+              translated += applyResult.applied;
             } catch (e) {
               failed += 1;
               const apiError: ApiError =
@@ -657,8 +661,13 @@ export default defineBackground(() => {
                       message: (e as Error).message,
                     });
               lastError = localizeApiError(apiError);
+              // 写入失败通常意味着页面已跳转或内容脚本失效，继续翻译剩余批次没有意义
+              break;
             }
           }
+          const incomplete = Math.max(0, chunks.length - translated - failed);
+          const cancelled = pageTranslateAbort || token !== pageTranslateToken;
+          if (incomplete > 0 && !cancelled) failed += incomplete;
           if (translated === 0 && failed > 0) {
             return {
               ok: false,
@@ -668,7 +677,15 @@ export default defineBackground(() => {
               },
             };
           }
-          return { ok: true, data: { count: translated, failed } };
+          return {
+            ok: true,
+            data: {
+              count: translated,
+              failed,
+              truncated: collected.truncated === true,
+              cancelled,
+            },
+          };
         } catch (e) {
           const apiError: ApiError =
             e instanceof HttpError
@@ -681,6 +698,8 @@ export default defineBackground(() => {
             ok: false,
             error: { ...apiError, message: localizeApiError(apiError) },
           };
+        } finally {
+          if (token === pageTranslateToken) pageTranslateTabId = null;
         }
       })();
     }
@@ -688,16 +707,34 @@ export default defineBackground(() => {
     if (msg.kind === 'clearPageTranslations') {
       pageTranslateAbort = true;
       pageTranslateToken += 1;
-      void browser.tabs
-        .query({ active: true, currentWindow: true })
-        .then(([tab]) => {
-          if (tab?.id != null) {
-            void browser.tabs
-              .sendMessage(tab.id, { type: 'page-translate-clear' })
-              .catch(() => undefined);
-          }
-        })
-        .catch(() => undefined);
+      const targetTabId = pageTranslateTabId;
+      pageTranslateTabId = null;
+      if (msg.fromPage) {
+        // 页面内通过按钮/Esc 关闭时，发消息方已清理自身 DOM；同时同步侧边栏状态
+        if (targetTabId != null && targetTabId !== sender?.tab?.id) {
+          void browser.tabs
+            .sendMessage(targetTabId, { type: 'page-translate-clear' })
+            .catch(() => undefined);
+        }
+        void browser.storage.local
+          .set({ pageTranslateClosedAt: Date.now() })
+          .catch(() => undefined);
+      } else if (targetTabId != null) {
+        void browser.tabs
+          .sendMessage(targetTabId, { type: 'page-translate-clear' })
+          .catch(() => undefined);
+      } else {
+        void browser.tabs
+          .query({ active: true, currentWindow: true })
+          .then(([tab]) => {
+            if (tab?.id != null) {
+              void browser.tabs
+                .sendMessage(tab.id, { type: 'page-translate-clear' })
+                .catch(() => undefined);
+            }
+          })
+          .catch(() => undefined);
+      }
       return Promise.resolve({ ok: true } satisfies RuntimeResponse);
     }
 

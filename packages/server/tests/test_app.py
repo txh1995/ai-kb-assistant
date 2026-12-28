@@ -1764,6 +1764,19 @@ class OcrAndTranslateTestCase(unittest.TestCase):
         self.assertEqual(result.blocks, ["你好", "世界", "欢迎"])
         self.assertIn("0|Hello", chat.call_args.args[1])
 
+    def test_translate_blocks_sanitizes_newlines_in_numbered_prompt(self) -> None:
+        with patch.object(
+            tools_router, "_chat_with_fallback", return_value="0|你好\n1|世界"
+        ) as chat:
+            result = tools_router.translate_blocks(
+                TranslateBlocksRequest(blocks=["Hello\nWorld", "!"]),
+                db=None,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        self.assertEqual(result.blocks, ["你好", "世界"])
+        self.assertIn("0|Hello World", chat.call_args.args[1])
+        self.assertNotIn("0|Hello\nWorld", chat.call_args.args[1])
+
     def test_translate_blocks_reports_count_mismatch(self) -> None:
         with patch.object(tools_router, "_chat_with_fallback", return_value="0|你好"):
             with self.assertRaises(HTTPException) as ctx:

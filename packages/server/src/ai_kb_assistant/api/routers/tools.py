@@ -832,7 +832,10 @@ def translate_blocks(
 ) -> TranslateBlocksResponse:
     """按段批量翻译页面正文，返回与输入顺序和数量一致的结果。"""
     providers, cfg, prefer_model = _official_context_with_model(db, config)
-    numbered = "\n".join(f"{index}|{text}" for index, text in enumerate(payload.blocks))
+    numbered = "\n".join(
+        f"{index}|{text.replace(chr(13), ' ').replace(chr(10), ' ')}"
+        for index, text in enumerate(payload.blocks)
+    )
     try:
         output = _chat_with_fallback(
             TRANSLATE_BLOCKS_SYSTEM.format(target_lang=payload.target_lang),

@@ -56,10 +56,12 @@ const error = ref('');
 const captureMode = ref<CaptureMode | null>(null);
 const captureStarting = ref(false);
 const captureProcessing = ref(false);
+const pageTranslating = ref(false);
 const captureResult = ref<CaptureResult | null>(null);
 const captureError = ref('');
 const browserError = ref('');
 const imageEnhanceError = ref('');
+const translatePageError = ref('');
 let captureProcessingTimer: ReturnType<typeof setTimeout> | null = null;
 const chatArea = ref<HTMLElement | null>(null);
 const inputEl = ref<HTMLTextAreaElement | null>(null);
@@ -78,14 +80,13 @@ const captureTitle = computed(() => {
   return '识别结果';
 });
 const captureErrorTitle = computed(() => {
-  const origin = captureResult.value?.origin ?? activeCaptureOrigin.value;
-  if (origin === 'page') return '翻译整页失败';
   const mode = captureResult.value?.mode ?? captureMode.value;
   if (mode === 'translate') return '截图翻译失败';
   if (mode === 'prompt') return '生成提示词失败';
   return '截图提取文字失败';
 });
 const captureLoadingText = computed(() => {
+  if (pageTranslating.value) return '正在翻译整页…';
   if (captureMode.value === 'translate') return '正在翻译…';
   if (captureMode.value === 'prompt') return '正在生成提示词…';
   return '正在识别文字…';
@@ -285,43 +286,46 @@ function consumeBrowserModeRequest(timestamp: number | null | undefined) {
 
 /** 翻译整页：按段提取正文，翻译后直接插入对应原文下方。 */
 let translatePageToken = 0;
+let pageTranslateStartedAt = 0;
 async function translatePage() {
-  if (captureProcessing.value) return;
+  if (captureProcessing.value) {
+    translatePageError.value = '请等待当前截图任务完成后再翻译整页';
+    return;
+  }
   const token = ++translatePageToken;
-  captureResult.value = null;
-  hideCaptureError();
-  activeCaptureOrigin.value = 'page';
-  captureMode.value = 'translate';
-  setCaptureProcessing(true);
+  pageTranslateStartedAt = Date.now();
+  translatePageError.value = '';
+  if (captureResult.value?.origin === 'page') captureResult.value = null;
+  pageTranslating.value = true;
   try {
-    const result = await callBackground<{ count: number; failed?: number }>(
-      { kind: 'translatePageInline' },
-      300000,
-    );
+    // 先中断并清理上一次整页翻译，避免旧批次继续写回页面
+    await callBackground({ kind: 'clearPageTranslations' }).catch(() => undefined);
     if (token !== translatePageToken) return;
-    const failedText = result.failed ? `，另有 ${result.failed} 批翻译失败` : '';
+    const result = await callBackground<{
+      count: number;
+      failed?: number;
+      truncated?: boolean;
+      cancelled?: boolean;
+    }>({ kind: 'translatePageInline' }, 300000);
+    if (token !== translatePageToken) return;
+    const parts = [`已在页面中插入 ${result.count} 段译文`];
+    if (result.failed) parts.push(`另有 ${result.failed} 批翻译失败`);
+    if (result.truncated) parts.push('页面段落较多，超出上限的部分未翻译');
+    if (result.cancelled) parts.push('任务已取消');
+    else if (!result.failed && !result.truncated) {
+      parts.push('可点击右下角按钮或按 Esc 关闭整页译文');
+    }
     captureResult.value = {
       mode: 'translate',
       origin: 'page',
-      text: `已在页面中插入 ${result.count} 段译文${failedText}，可点击右下角按钮或按 Esc 关闭整页译文`,
+      text: parts.join('，'),
       updatedAt: Date.now(),
     };
   } catch (e) {
     if (token !== translatePageToken) return;
-    const message = (e as Error).message || '翻译整页失败，请稍后重试';
-    captureResult.value = {
-      mode: 'translate',
-      origin: 'page',
-      text: '',
-      error: message,
-      updatedAt: Date.now(),
-    };
-    showCaptureError(message);
+    translatePageError.value = (e as Error).message || '翻译整页失败，请稍后重试';
   } finally {
-    if (token === translatePageToken) {
-      setCaptureProcessing(false);
-      captureMode.value = null;
-    }
+    if (token === translatePageToken) pageTranslating.value = false;
   }
 }
 
@@ -496,6 +500,16 @@ onMounted(async () => {
     }
     if (changes.pageTranslateRequest) {
       consumePageTranslateRequest(changes.pageTranslateRequest.newValue as number | undefined);
+    }
+    if (changes.pageTranslateClosedAt) {
+      // 页面内点击关闭按钮或 Esc 关闭译文时，同步清理侧边栏状态
+      const closedAt = changes.pageTranslateClosedAt.newValue as number | undefined;
+      if (closedAt && closedAt > pageTranslateStartedAt) {
+        translatePageToken += 1;
+        pageTranslating.value = false;
+        if (captureResult.value?.origin === 'page') captureResult.value = null;
+        translatePageError.value = '';
+      }
     }
     const updated = changes.settings?.newValue as Settings | undefined;
     if (updated) {
@@ -952,10 +966,10 @@ async function onMenu(action: MenuAction) {
     }
     if (action === 'translate_page') {
       translatePageToken += 1;
+      pageTranslating.value = false;
+      translatePageError.value = '';
       activeMenu.value = 'new';
-      captureMode.value = null;
-      setCaptureProcessing(false);
-      captureResult.value = null;
+      if (captureResult.value?.origin === 'page') captureResult.value = null;
       await callBackground({ kind: 'clearPageTranslations' }).catch(() => undefined);
       return;
     }
@@ -1033,8 +1047,16 @@ function onGlobalKeydown(event: KeyboardEvent) {
     view.value = 'chat';
     activeMenu.value = 'new';
     handled = true;
+  } else if (pageTranslating.value) {
+    translatePageToken += 1;
+    pageTranslating.value = false;
+    void callBackground({ kind: 'clearPageTranslations' }).catch(() => undefined);
+    handled = true;
   } else if (captureStarting.value || captureMode.value || captureProcessing.value) {
     void cancelCapture();
+    handled = true;
+  } else if (translatePageError.value) {
+    translatePageError.value = '';
     handled = true;
   } else if (activeMenu.value === 'image_enhance') {
     void cancelImageEnhance();
@@ -1105,6 +1127,12 @@ function onGlobalKeydown(event: KeyboardEvent) {
               title="图片高清修复失败"
               :message="imageEnhanceError"
               @close="imageEnhanceError = ''"
+            />
+            <AppErrorAlert
+              v-if="translatePageError"
+              title="翻译整页失败"
+              :message="translatePageError"
+              @close="translatePageError = ''"
             />
             <AppErrorAlert
               v-if="error"
@@ -1332,7 +1360,7 @@ function onGlobalKeydown(event: KeyboardEvent) {
     </div>
 
     <div
-      v-if="captureProcessing && view !== 'settings'"
+      v-if="(captureProcessing || pageTranslating) && view !== 'settings'"
       class="capture-loading-tip"
       role="status"
       aria-live="polite"
