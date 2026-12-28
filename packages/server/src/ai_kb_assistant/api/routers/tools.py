@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -718,21 +718,31 @@ def _prompt_from_vision(
     )
 
 
-def _bounded_ocr_text(image: str) -> str:
-    """在有限时间内执行本地 OCR 并过滤低置信度行；超时或失败返回空串。"""
+def _bounded_ocr_text(image: str, min_score: float = 0.0) -> str:
+    """在有限时间内执行本地 OCR，可选过滤低置信度行；超时或失败抛出原异常。"""
     pool = ThreadPoolExecutor(max_workers=1)
     try:
-        future = pool.submit(extract_text, image, min_score=OCR_MIN_SCORE)
+        future = pool.submit(
+            extract_text, image, **({"min_score": min_score} if min_score > 0 else {})
+        )
         return future.result(timeout=OCR_TIMEOUT).strip()
-    except (Exception, FuturesTimeoutError):  # noqa: BLE001 - OCR 失败时交由调用方降级
-        return ""
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
 
 def _extract_source(image: str | None, text: str | None, empty_message: str) -> str:
-    """从图片 OCR 或纯文本中解析待处理文本，并统一转换空输入错误。"""
-    source = _bounded_ocr_text(image) if image else text
+    """从图片 OCR 或纯文本中解析待处理文本，并统一转换识别失败与空输入错误。"""
+    source = text
+    if image:
+        try:
+            source = _bounded_ocr_text(image, min_score=OCR_MIN_SCORE)
+        except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
+            raise api_error(
+                status.HTTP_502_BAD_GATEWAY,
+                "OCR_UNAVAILABLE",
+                "文字识别服务暂时不可用，请检查本地 OCR 模型",
+                str(exc),
+            ) from exc
     if not source or not source.strip():
         raise api_error(status.HTTP_400_BAD_REQUEST, "EMPTY_INPUT", empty_message)
     return source.strip()
@@ -741,7 +751,7 @@ def _extract_source(image: str | None, text: str | None, empty_message: str) -> 
 @router.post("/ocr", response_model=OcrResponse)
 def ocr(payload: OcrRequest) -> OcrResponse:
     try:
-        return OcrResponse(text=extract_text(payload.image))
+        return OcrResponse(text=_bounded_ocr_text(payload.image))
     except Exception as exc:  # noqa: BLE001 - 统一转成可理解的 502 错误
         raise api_error(
             status.HTTP_502_BAD_GATEWAY,
@@ -892,7 +902,10 @@ def prompt(
                 "IMAGE_FETCH_FAILED",
                 f"获取截图内容失败：{exc}",
             ) from exc
-        ocr_text = _clean_ocr_text(_bounded_ocr_text(image_data_url))
+        try:
+            ocr_text = _clean_ocr_text(_bounded_ocr_text(image_data_url, min_score=OCR_MIN_SCORE))
+        except Exception:  # noqa: BLE001 - 无 OCR 时仍可直接使用视觉模型
+            ocr_text = ""
         # 有视觉模型时直接基于原图生成提示词，避免先转述文字再二次加工丢失细节
         if _vision_candidates(providers, cfg, prefer_model=prefer_model):
             try:

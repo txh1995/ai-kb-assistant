@@ -1750,7 +1750,8 @@ class OcrAndTranslateTestCase(unittest.TestCase):
                     config=ServerSettings(api_token=PASSPHRASE),
                 )
         self.assertLess(time.monotonic() - start, 0.25)
-        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertEqual(ctx.exception.status_code, 502)
+        self.assertIn("OCR_UNAVAILABLE", str(ctx.exception.detail))
 
     def test_translate_blocks_preserves_order_and_count(self) -> None:
         with patch.object(
