@@ -200,6 +200,34 @@ def _pixel_boxes(
     return result
 
 
+def _adaptive_sharpen(
+    image: Image.Image, source_width: int, source_height: int
+) -> Image.Image:
+    """低分辨率原图放大后需要更强的局部对比与锐化，高分辨率则保持克制避免噪点。"""
+    low_res = min(source_width or 0, source_height or 0) < 600
+    strength = 180 if low_res else 110
+    sharpened = image.filter(
+        ImageFilter.UnsharpMask(radius=1.2 if low_res else 1.0, percent=strength, threshold=2)
+    )
+    if not low_res:
+        return sharpened
+    try:
+        import cv2
+        import numpy as np
+
+        rgb = np.array(sharpened.convert("RGB"))
+        lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
+        luma, a, b = cv2.split(lab)
+        clahe = cv2.createCLAHE(clipLimit=1.2, tileGridSize=(8, 8))
+        enhanced = cv2.cvtColor(cv2.merge((clahe.apply(luma), a, b)), cv2.COLOR_LAB2RGB)
+        result = Image.fromarray(enhanced)
+        if sharpened.mode == "RGBA":
+            result.putalpha(sharpened.getchannel("A"))
+        return result
+    except Exception:  # noqa: BLE001 - 无 OpenCV 时仅保留 UnsharpMask
+        return sharpened
+
+
 def _stroke_mask(roi: object, cv2: object, np: object) -> object:
     """在疑似水印矩形内只标记文字笔画，尽量保留周围背景纹理。"""
     gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
@@ -236,10 +264,16 @@ def _inpaint_watermarks(
         rgb = target.convert("RGB")
         arr = cv2.cvtColor(np.array(rgb), cv2.COLOR_RGB2BGR)
         mask = np.zeros(arr.shape[:2], dtype=np.uint8)
+        box_area_limit = width * height * 0.06
         for x0, y0, x1, y1 in pixel_boxes:
-            strokes = _stroke_mask(arr[y0:y1, x0:x1], cv2, np)
-            mask[y0:y1, x0:x1] = np.maximum(mask[y0:y1, x0:x1], strokes)
-        pad = 2
+            box_area = (x1 - x0) * (y1 - y0)
+            if box_area <= box_area_limit:
+                # 小水印直接整框修复，彻底去除半透明/描边残留，避免只擦笔画留下印子
+                mask[y0:y1, x0:x1] = 255
+            else:
+                strokes = _stroke_mask(arr[y0:y1, x0:x1], cv2, np)
+                mask[y0:y1, x0:x1] = np.maximum(mask[y0:y1, x0:x1], strokes)
+        pad = 3
         mask = cv2.dilate(
             mask,
             np.ones((pad * 2 + 1, pad * 2 + 1), dtype=np.uint8),
@@ -247,7 +281,7 @@ def _inpaint_watermarks(
         )
         if float(np.count_nonzero(mask)) / mask.size > MAX_TOTAL_WATERMARK_RATIO:
             return target
-        repaired = cv2.inpaint(arr, mask, 3, cv2.INPAINT_TELEA)
+        repaired = cv2.inpaint(arr, mask, 5, cv2.INPAINT_TELEA)
         result = Image.fromarray(cv2.cvtColor(repaired, cv2.COLOR_BGR2RGB))
         if target.mode == "RGBA":
             result.putalpha(target.getchannel("A"))
@@ -334,9 +368,7 @@ def finalize_generated_image(
                         Image.Resampling.LANCZOS,
                     )
             if sharpen:
-                generated = generated.filter(
-                    ImageFilter.UnsharpMask(radius=1.0, percent=90, threshold=3)
-                )
+                generated = _adaptive_sharpen(generated, min_width, min_height)
             output = io.BytesIO()
             generated.save(output, format="PNG", optimize=True)
             return output.getvalue(), generated.width, generated.height
@@ -377,8 +409,6 @@ def enhance_image(
                     boxes = [watermark]
                 else:
                     boxes = list(watermark)
-            if boxes:
-                source = _inpaint_watermarks(source, boxes)
             if denoise:
                 source = source.filter(ImageFilter.SMOOTH)
 
@@ -397,8 +427,8 @@ def enhance_image(
                     sr_bytes, sr_width, sr_height = sr_result
                     if sr_width >= width * 2 and sr_height >= height * 2:
                         first_status = last_super_resolution_status()
-                        # 需要 4x 时链式再超分一次，避免 2x AI 结果被 Lanczos 硬拉到 4x
-                        if scale >= 4:
+                        # 3x/4x 链式再超分一次到 4x，再缩至目标倍率，避免 2x 硬拉发虚
+                        if limited_scale >= 2.9 and sr_width * sr_height * 4 <= MAX_IMAGE_PIXELS:
                             chained = super_resolve_local(
                                 sr_bytes, model_path=sr_model_path, model_url=sr_model_url
                             )
@@ -406,31 +436,23 @@ def enhance_image(
                                 sr_bytes, sr_width, sr_height = chained
                             else:
                                 restore_super_resolution_status(first_status)
-                        # 保持 AI 整数倍输出（2x / 4x），不把 2x 结果再插值到 3x
-                        ai_scale = 4 if sr_width >= width * 3.5 and sr_height >= height * 3.5 else 2
-                        ai_size = (width * ai_scale, height * ai_scale)
-                        if ai_size[0] * ai_size[1] > MAX_IMAGE_PIXELS:
-                            factor = math.sqrt(MAX_IMAGE_PIXELS / (ai_size[0] * ai_size[1]))
-                            ai_size = (
-                                max(1, int(round(ai_size[0] * factor))),
-                                max(1, int(round(ai_size[1] * factor))),
-                            )
                         try:
                             sr_image = Image.open(io.BytesIO(sr_bytes))
                             sr_image.load()
                             if sr_image.mode not in ("RGB", "RGBA"):
                                 sr_image = sr_image.convert("RGB")
-                            if sr_image.size != ai_size:
-                                sr_image = sr_image.resize(ai_size, Image.Resampling.LANCZOS)
+                            if sr_image.size != target_size:
+                                sr_image = sr_image.resize(target_size, Image.Resampling.LANCZOS)
                             target = sr_image
                         except UnidentifiedImageError:
                             target = None
             if target is None:
                 target = source.resize(target_size, Image.Resampling.LANCZOS)
             if sharpen:
-                target = target.filter(
-                    ImageFilter.UnsharpMask(radius=1.1, percent=125, threshold=3)
-                )
+                target = _adaptive_sharpen(target, width, height)
+            if boxes:
+                # 在最终分辨率上擦除，避免放大后残留或超分重建水印纹理
+                target = _inpaint_watermarks(target, boxes)
             output = io.BytesIO()
             target.save(output, format="PNG", optimize=True)
             return output.getvalue(), target.width, target.height

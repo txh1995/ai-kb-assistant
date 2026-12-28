@@ -2538,6 +2538,50 @@ class ImageEnhanceTestCase(unittest.TestCase):
         selected = image_tools._pixel_boxes(100, 100, boxes)
         self.assertEqual(len(selected), 1)
 
+    def test_inpaint_watermarks_removes_small_mark_completely(self) -> None:
+        from PIL import Image, ImageDraw
+
+        from ai_kb_assistant.core import image_tools
+
+        source = Image.new("RGB", (120, 90), (200, 210, 220))
+        draw = ImageDraw.Draw(source)
+        draw.rectangle((90, 70, 112, 82), fill=(20, 20, 20))
+        cleaned = image_tools._inpaint_watermarks(source, [(0.74, 0.76, 0.95, 0.93)])
+        center = cleaned.getpixel((101, 76))
+        self.assertGreater(min(center), 120)
+
+    def test_adaptive_sharpen_boosts_low_resolution_detail(self) -> None:
+        from PIL import Image, ImageDraw
+
+        from ai_kb_assistant.core import image_tools
+
+        source = Image.new("RGB", (80, 60), (180, 180, 180))
+        draw = ImageDraw.Draw(source)
+        draw.line((0, 30, 80, 30), fill=(20, 20, 20), width=2)
+        upscaled = source.resize((240, 180), Image.Resampling.LANCZOS)
+        sharpened = image_tools._adaptive_sharpen(upscaled, 80, 60)
+        self.assertNotEqual(sharpened.tobytes(), upscaled.tobytes())
+
+    def test_watermark_ocr_detects_handle_and_url_at_edge(self) -> None:
+        info = {"width": 100, "height": 100}
+        with patch.object(
+            tools_router,
+            "extract_lines",
+            return_value=[
+                {
+                    "text": "@photographer_name",
+                    "score": 0.9,
+                    "x0": 60,
+                    "y0": 84,
+                    "x1": 98,
+                    "y1": 95,
+                }
+            ],
+        ):
+            boxes = tools_router._detect_watermark_by_ocr("data:image/png;base64,AAAA", info)
+        self.assertEqual(len(boxes), 1)
+        self.assertGreater(boxes[0][0], 0.55)
+
     def test_image_enhance_returns_download_url_without_inline_image(self) -> None:
         with (
             patch.object(tools_router, "_load_image_bytes", return_value=(self._sample_png(), "image/png")),
@@ -2774,7 +2818,7 @@ class ImageEnhanceTestCase(unittest.TestCase):
         self.assertEqual(headers["Referer"], "https://cdn.example.com/")
         self.assertIn("image/", headers["Accept"])
 
-    def test_enhance_image_keeps_ai_integer_scale_and_chains_to_four_x(self) -> None:
+    def test_enhance_image_chains_super_resolution_for_three_and_four_x(self) -> None:
         import io
 
         from PIL import Image
@@ -2790,10 +2834,13 @@ class ImageEnhanceTestCase(unittest.TestCase):
         with patch.object(
             image_tools,
             "super_resolve_local",
-            side_effect=[(sr2.getvalue(), 128, 96)],
+            side_effect=[
+                (sr2.getvalue(), 128, 96),
+                (sr4.getvalue(), 256, 192),
+            ],
         ):
             _, width, height = image_tools.enhance_image(source.getvalue(), scale=3, use_local_ai=True)
-        self.assertEqual((width, height), (128, 96))
+        self.assertEqual((width, height), (192, 144))
         with patch.object(
             image_tools,
             "super_resolve_local",

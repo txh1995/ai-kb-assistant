@@ -197,29 +197,34 @@ def _infer_plane(
     if fixed_h and fixed_w:
         scale: int | None = None
         canvas: object | None = None
-        overlap = max(2, min(8, min(fixed_h, fixed_w) // 8))
+        weights: object | None = None
+        overlap = max(8, min(64, min(fixed_h, fixed_w) // 16))
         step_h = max(1, fixed_h - overlap)
         step_w = max(1, fixed_w - overlap)
+        # 重叠区按羽化权重融合，避免固定尺寸模型分块推理产生接缝
         for y in range(0, height, step_h):
             for x in range(0, width, step_w):
                 crop = plane[y : y + fixed_h, x : x + fixed_w]
                 pad_h = fixed_h - crop.shape[0]
                 pad_w = fixed_w - crop.shape[1]
                 if pad_h > 0 or pad_w > 0:
-                    if channels == 1:
-                        padded = np.pad(crop, ((0, max(0, pad_h)), (0, max(0, pad_w))), mode="edge")
-                    else:
-                        padded = np.pad(
-                            crop,
-                            ((0, max(0, pad_h)), (0, max(0, pad_w)), (0, 0)),
-                            mode="edge",
-                        )
+                    pad_mode = "reflect" if crop.shape[0] > 1 and crop.shape[1] > 1 else "edge"
+                    pad_spec = ((0, max(0, pad_h)), (0, max(0, pad_w)))
+                    if channels != 1:
+                        pad_spec = (*pad_spec, (0, 0))
+                    try:
+                        padded = np.pad(crop, pad_spec, mode=pad_mode)
+                    except ValueError:
+                        padded = np.pad(crop, pad_spec, mode="edge")
                 else:
                     padded = crop
                 output = run_tile(padded)
                 if output is None:
                     return None
-                output = output[: fixed_h * (output.shape[0] // fixed_h), : fixed_w * (output.shape[1] // fixed_w)]
+                output = output[
+                    : fixed_h * (output.shape[0] // fixed_h),
+                    : fixed_w * (output.shape[1] // fixed_w),
+                ]
                 if output.shape[0] % fixed_h != 0 or output.shape[1] % fixed_w != 0:
                     return None
                 tile_scale = output.shape[0] // fixed_h
@@ -233,21 +238,47 @@ def _infer_plane(
                         canvas = np.zeros(
                             (height * scale, width * scale, channels), dtype=np.float32
                         )
+                    weights = np.zeros((height * scale, width * scale), dtype=np.float32)
                 elif tile_scale != scale:
                     return None
                 crop_h = min(fixed_h, height - y) * scale
                 crop_w = min(fixed_w, width - x) * scale
-                canvas[
+                weight = np.ones((crop_h, crop_w), dtype=np.float32)
+                ov_h = min(overlap // 2, crop_h // 2, (height - y) * scale - crop_h // 2)
+                ov_w = min(overlap // 2, crop_w // 2, (width - x) * scale - crop_w // 2)
+                if y > 0 and ov_h > 0:
+                    weight[:ov_h] *= np.linspace(0.0, 1.0, ov_h, dtype=np.float32)[:, None]
+                if y + fixed_h < height and ov_h > 0:
+                    weight[-ov_h:] *= np.linspace(1.0, 0.0, ov_h, dtype=np.float32)[:, None]
+                if x > 0 and ov_w > 0:
+                    weight[:, :ov_w] *= np.linspace(0.0, 1.0, ov_w, dtype=np.float32)[None, :]
+                if x + fixed_w < width and ov_w > 0:
+                    weight[:, -ov_w:] *= np.linspace(1.0, 0.0, ov_w, dtype=np.float32)[None, :]
+                weight = np.maximum(weight, 1e-3)
+                region = canvas[
                     y * scale : y * scale + crop_h, x * scale : x * scale + crop_w
-                ] = output[:crop_h, :crop_w]
-        return canvas
+                ]
+                weight_region = weights[
+                    y * scale : y * scale + crop_h, x * scale : x * scale + crop_w
+                ]
+                tile = output[:crop_h, :crop_w]
+                if channels == 1:
+                    region += tile * weight
+                else:
+                    region += tile * weight[:, :, None]
+                weight_region += weight
+        if canvas is None or weights is None or scale is None:
+            return None
+        if channels == 1:
+            return canvas / np.maximum(weights, 1e-3)
+        return canvas / np.maximum(weights[:, :, None], 1e-3)
 
     pad_h = (4 - height % 4) % 4
     pad_w = (4 - width % 4) % 4
     if channels == 1:
-        padded = np.pad(plane, ((0, pad_h), (0, pad_w)), mode="edge")
+        padded = np.pad(plane, ((0, pad_h), (0, pad_w)), mode="reflect")
     else:
-        padded = np.pad(plane, ((0, pad_h), (0, pad_w), (0, 0)), mode="edge")
+        padded = np.pad(plane, ((0, pad_h), (0, pad_w), (0, 0)), mode="reflect")
     output = run_tile(padded)
     if output is None:
         return None

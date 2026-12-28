@@ -1,6 +1,7 @@
 """工具路由：截图取字、翻译、文件上传与联网搜索。"""
 
 import base64
+import io
 import json
 import mimetypes
 import os
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Response, status
+from PIL import Image
 from sqlmodel import Session as DBSession
 
 from ...config import Settings as AppSettings
@@ -25,6 +27,7 @@ from ...config import get_settings
 from ...core.image_tools import (
     DEFAULT_SCALE,
     MAX_IMAGE_PIXELS,
+    _inpaint_watermarks,
     enhance_image,
     finalize_generated_image,
     inspect_image,
@@ -1031,20 +1034,11 @@ def _collect_watermarks(
 
 
 WATERMARK_KEYWORDS = (
-    "水印",
-    "©",
-    "版权",
-    "shutterstock",
-    "getty",
-    "alamy",
-    "dreamstime",
-    "pngtree",
-    "123rf",
-    "depositphotos",
-    "视觉中国",
-    "微博",
-    "小红书",
-    "抖音",
+    "水印", "©", "版权", "all rights reserved", "watermark",
+    "shutterstock", "getty", "alamy", "dreamstime", "pngtree", "123rf",
+    "depositphotos", "unsplash", "pexels", "pixabay", "adobe stock",
+    "视觉中国", "图虫", "站酷", "微博", "小红书", "抖音", "公众号",
+    "http://", "https://", "www.", ".com", ".cn", "@",
 )
 
 
@@ -1417,6 +1411,7 @@ def image_enhance(
         source_width = int(info.get("width") or 0)
         source_height = int(info.get("height") or 0)
         scale = int(plan["scale"])
+        watermarks = _collect_watermarks(plan, image_data_url, info)
         redraw_errors: list[str] = []
         regenerated = _regenerate_with_model(
             image_bytes,
@@ -1439,10 +1434,15 @@ def image_enhance(
                 sr_model_path=cfg.local_sr_model_path,
                 sr_model_url=cfg.local_sr_model_url,
             )
+            if watermarks:
+                with Image.open(io.BytesIO(enhanced)) as generated:
+                    cleaned = _inpaint_watermarks(generated.copy(), watermarks)
+                buffer = io.BytesIO()
+                cleaned.save(buffer, format="PNG")
+                enhanced = buffer.getvalue()
         else:
             if redraw_errors:
                 warnings.append(f"图片重绘未启用（{redraw_errors[-1]}），已改用本地修复")
-            watermarks = _collect_watermarks(plan, image_data_url, info)
             reset_super_resolution_status()
             enhanced, width, height = enhance_image(
                 image_bytes,
