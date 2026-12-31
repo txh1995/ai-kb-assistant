@@ -1,7 +1,8 @@
-"""本地 AI 超分辨率：使用 ONNX Runtime 运行轻量 ESPCN 超分模型。
+"""本地 AI 超分辨率：使用 ONNX Runtime 运行轻量 Real-ESRGAN 超分模型。
 
-模型默认自动下载到 data/models，也可通过 LOCAL_SR_MODEL_PATH 指定本地模型文件；
-模型不可用或推理失败时返回 None，由调用方回退到传统 Lanczos 放大。
+默认模型为 Real-ESRGAN general-x4v3（SRVGGNetCompact，4 倍），也可通过
+LOCAL_SR_MODEL_PATH 指定其他 ONNX 超分模型；模型不可用或推理失败时返回 None，
+由调用方回退到传统 Lanczos 放大。
 """
 
 import io
@@ -16,15 +17,19 @@ from PIL import Image
 from ..config import PROJECT_ROOT
 from .image_utils import has_transparency
 
-_MODEL_FILE = "AXERA-TECH/SuperResolution/resolve/b5f9fc9d333b3f10422f5575985bfc435eb40885/model_convert/onnx/espcn_x2_T9.onnx"
+_MODEL_FILE = "vlad-grig/realesr-general-x4v3-onnx/resolve/main/onnx/model.onnx"
 DEFAULT_MODEL_URLS = (
     f"https://hf-mirror.com/{_MODEL_FILE}",
     f"https://huggingface.co/{_MODEL_FILE}",
 )
 DEFAULT_MODEL_URL = DEFAULT_MODEL_URLS[0]
-DEFAULT_MODEL_PATH = PROJECT_ROOT / "data" / "models" / "espcn_x2_T9.onnx"
+DEFAULT_MODEL_PATH = PROJECT_ROOT / "data" / "models" / "realesr-general-x4v3.onnx"
 MIN_MODEL_BYTES = 20_000
 MAX_MODEL_BYTES = 50 * 1024 * 1024
+# 动态输入模型（如 Real-ESRGAN）按块推理，避免大图一次性占用过多内存
+SR_TILE_SIZE = 256
+SR_TILE_PAD = 16
+SR_DIRECT_MAX_SIDE = 384
 def _env_int(name: str, default: int) -> int:
     raw = (os.environ.get(name) or "").strip()
     try:
@@ -273,6 +278,59 @@ def _infer_plane(
             return canvas / np.maximum(weights, 1e-3)
         return canvas / np.maximum(weights[:, :, None], 1e-3)
 
+    if height > SR_DIRECT_MAX_SIDE or width > SR_DIRECT_MAX_SIDE:
+        scale: int | None = None
+        canvas: object | None = None
+        for y in range(0, height, SR_TILE_SIZE):
+            for x in range(0, width, SR_TILE_SIZE):
+                y0, x0 = max(0, y - SR_TILE_PAD), max(0, x - SR_TILE_PAD)
+                y1, x1 = min(height, y + SR_TILE_SIZE + SR_TILE_PAD), min(
+                    width, x + SR_TILE_SIZE + SR_TILE_PAD
+                )
+                crop = plane[y0:y1, x0:x1]
+                crop_h, crop_w = crop.shape[:2]
+                pad_h = (4 - crop_h % 4) % 4
+                pad_w = (4 - crop_w % 4) % 4
+                pad_mode = "reflect" if crop_h > 1 and crop_w > 1 else "edge"
+                if channels == 1:
+                    padded = np.pad(crop, ((0, pad_h), (0, pad_w)), mode=pad_mode)
+                else:
+                    padded = np.pad(
+                        crop, ((0, pad_h), (0, pad_w), (0, 0)), mode=pad_mode
+                    )
+                output = run_tile(padded)
+                if output is None:
+                    return None
+                padded_h, padded_w = padded.shape[:2]
+                out_h, out_w = output.shape[:2]
+                if out_h % padded_h != 0 or out_w % padded_w != 0:
+                    return None
+                tile_scale = out_h // padded_h
+                if tile_scale <= 0 or tile_scale != out_w // padded_w:
+                    return None
+                if scale is None:
+                    scale = tile_scale
+                    if channels == 1:
+                        canvas = np.zeros((height * scale, width * scale), dtype=np.float32)
+                    else:
+                        canvas = np.zeros(
+                            (height * scale, width * scale, channels), dtype=np.float32
+                        )
+                elif tile_scale != scale:
+                    return None
+                # 去掉分块重叠与右侧/底部补边，只写回当前块负责的区域
+                region = output[
+                    (y - y0) * scale : (y - y0 + min(SR_TILE_SIZE, height - y)) * scale,
+                    (x - x0) * scale : (x - x0 + min(SR_TILE_SIZE, width - x)) * scale,
+                ]
+                out_y0, out_x0 = y * scale, x * scale
+                out_y1, out_x1 = out_y0 + region.shape[0], out_x0 + region.shape[1]
+                if channels == 1:
+                    canvas[out_y0:out_y1, out_x0:out_x1] = region
+                else:
+                    canvas[out_y0:out_y1, out_x0:out_x1, :] = region
+        return canvas
+
     pad_h = (4 - height % 4) % 4
     pad_w = (4 - width % 4) % 4
     if channels == 1:
@@ -307,7 +365,10 @@ def super_resolve_local(
         with Image.open(io.BytesIO(image_bytes)) as source:
             source.load()
             width, height = source.size
-            if width < 64 or height < 64 or width * height > MAX_SOURCE_PIXELS:
+            if width < 64 or height < 64:
+                _set_status(False, "图片尺寸过小（小于 64×64），无法进行本地 AI 超分")
+                return None
+            if width * height > MAX_SOURCE_PIXELS:
                 _set_status(
                     False,
                     f"图片尺寸超出本地 AI 超分支持范围（上限约 {MAX_SOURCE_PIXELS // 10000} 万像素）",

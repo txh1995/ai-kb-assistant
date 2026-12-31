@@ -513,6 +513,7 @@ VISION_MODEL_KEYWORDS = (
     "doubao-vision", "glm-4v", "glm-4.5v", "glm-4.6v", "step-1v", "kimi-vl", "moondream",
     "bakllava", "pixtral", "mistral-small", "phi-3.5-vision", "internvl", "ui-tars",
     "grok-3", "grok-4", "llama-4", "seed-1.5", "seed-1.6",
+    "deepseek-flash", "deepseek-vl",
 )
 VISION_MODEL_WORD = re.compile(r"(?<![a-z])vl(?![a-z])", re.IGNORECASE)
 VISION_MODEL_SUFFIX = re.compile(r"(?<=\d)v$", re.IGNORECASE)
@@ -1413,17 +1414,19 @@ def image_enhance(
         scale = int(plan["scale"])
         watermarks = _collect_watermarks(plan, image_data_url, info)
         redraw_errors: list[str] = []
-        regenerated = _regenerate_with_model(
-            image_bytes,
-            mime,
-            plan,
-            payload,
-            providers,
-            cfg,
-            image_model_override=db_image_model,
-            image_provider_override=db_image_provider,
-            errors=redraw_errors,
-        )
+        regenerated = None
+        if payload.aiRedraw:
+            regenerated = _regenerate_with_model(
+                image_bytes,
+                mime,
+                plan,
+                payload,
+                providers,
+                cfg,
+                image_model_override=db_image_model,
+                image_provider_override=db_image_provider,
+                errors=redraw_errors,
+            )
         if regenerated is not None:
             method = "ai-redraw"
             enhanced, width, height = finalize_generated_image(
@@ -1441,7 +1444,7 @@ def image_enhance(
                 cleaned.save(buffer, format="PNG")
                 enhanced = buffer.getvalue()
         else:
-            if redraw_errors:
+            if payload.aiRedraw and redraw_errors:
                 warnings.append(f"图片重绘未启用（{redraw_errors[-1]}），已改用本地修复")
             reset_super_resolution_status()
             enhanced, width, height = enhance_image(
@@ -1462,11 +1465,55 @@ def image_enhance(
                     f"实际放大倍率已收窄为约 {actual_scale:.2f} 倍"
                 )
             sr_status = last_super_resolution_status()
+            fallback_enhanced: tuple[bytes, int, int] | None = None
             if sr_status.get("used") == "true":
                 method = "local-ai-sr"
             else:
-                reason = sr_status.get("reason") or "本地 AI 超分模型不可用"
-                warnings.append(f"未使用本地 AI 超分：{reason}（当前为 Lanczos 放大）")
+                method = "local-lanczos"
+                skipped = str(enhance_report.get("ai_sr_skipped") or "")
+                reason = skipped or sr_status.get("reason") or "本地 AI 超分模型不可用"
+                local_sr_warning = f"未使用本地 AI 超分：{reason}（当前为 Lanczos 放大）"
+                # 本地 AI 超分不可用时，仅把云端图片重绘作为兜底；
+                # 大图主动跳过本地 AI 超分时不再整图重绘，避免误触发高成本重绘
+                if not payload.aiRedraw and not skipped:
+                    fallback_errors: list[str] = []
+                    fallback = _regenerate_with_model(
+                        image_bytes,
+                        mime,
+                        plan,
+                        payload,
+                        providers,
+                        cfg,
+                        image_model_override=db_image_model,
+                        image_provider_override=db_image_provider,
+                        errors=fallback_errors,
+                    )
+                    if fallback is not None:
+                        try:
+                            fallback_enhanced = finalize_generated_image(
+                                fallback,
+                                source_width,
+                                source_height,
+                                sharpen=bool(plan["sharpen"]),
+                                sr_model_path=cfg.local_sr_model_path,
+                                sr_model_url=cfg.local_sr_model_url,
+                            )
+                        except ValueError:
+                            fallback_enhanced = None
+                    if fallback_errors and fallback_enhanced is None:
+                        warnings.append(f"图片重绘兜底未启用（{fallback_errors[-1]}）")
+                if fallback_enhanced is not None:
+                    enhanced, width, height = fallback_enhanced
+                    if watermarks:
+                        with Image.open(io.BytesIO(enhanced)) as generated:
+                            cleaned = _inpaint_watermarks(generated.copy(), watermarks)
+                        buffer = io.BytesIO()
+                        cleaned.save(buffer, format="PNG")
+                        enhanced = buffer.getvalue()
+                    method = "ai-redraw"
+                    warnings.append("本地 AI 超分不可用，已使用图片重绘兜底")
+                else:
+                    warnings.append(local_sr_warning)
     except ValueError as exc:
         raise api_error(
             status.HTTP_400_BAD_REQUEST,

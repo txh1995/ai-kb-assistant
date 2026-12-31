@@ -25,6 +25,8 @@ def _env_int(name: str, default: int) -> int:
 
 
 MAX_IMAGE_PIXELS = _env_int("IMAGE_MAX_OUTPUT_PIXELS", 24_000_000)
+# 本地 AI 超分（4 倍模型）在 CPU 上耗时随像素增长明显，超过该值改用 Lanczos
+AI_SR_MAX_INPUT_PIXELS = _env_int("IMAGE_AI_SR_MAX_INPUT_PIXELS", 1_500_000)
 MAX_SOURCE_PIXELS = MAX_IMAGE_PIXELS
 DEFAULT_SCALE = 3
 MIN_SCALE = 2
@@ -175,15 +177,24 @@ def _pixel_boxes(
     boxes: list[tuple[float, float, float, float]],
 ) -> list[tuple[int, int, int, int]]:
     image_area = width * height
+    # 视觉模型给出的水印框通常偏紧，这里外扩少量像素，覆盖水印笔画边缘与光晕
+    margin = max(2, min(12, int(round(min(width, height) * 0.01))))
     candidates: list[tuple[int, int, int, int]] = []
     for box in boxes:
-        x0 = max(0, min(width - 1, int(box[0] * width)))
-        y0 = max(0, min(height - 1, int(box[1] * height)))
-        x1 = max(0, min(width, int(box[2] * width)))
-        y1 = max(0, min(height, int(box[3] * height)))
-        if x1 - x0 < 3 or y1 - y0 < 3:
+        raw_x0 = max(0, min(width, int(box[0] * width)))
+        raw_y0 = max(0, min(height, int(box[1] * height)))
+        raw_x1 = max(0, min(width, int(box[2] * width)))
+        raw_y1 = max(0, min(height, int(box[3] * height)))
+        if raw_x1 - raw_x0 < 3 or raw_y1 - raw_y0 < 3:
             continue
-        if (x1 - x0) * (y1 - y0) > image_area * MAX_WATERMARK_RATIO:
+        # 面积上限按模型原始框判断，避免外扩留边把合法的角标区域挤出上限
+        if (raw_x1 - raw_x0) * (raw_y1 - raw_y0) > image_area * MAX_WATERMARK_RATIO:
+            continue
+        x0 = max(0, raw_x0 - margin)
+        y0 = max(0, raw_y0 - margin)
+        x1 = min(width, raw_x1 + margin)
+        y1 = min(height, raw_y1 + margin)
+        if x1 - x0 < 3 or y1 - y0 < 3:
             continue
         candidates.append((x0, y0, x1, y1))
     # 小框优先（更可能是角标/签名水印），并限制总覆盖面积，避免多框叠加擦掉大片画面
@@ -417,7 +428,13 @@ def enhance_image(
                 max(1, int(round(width * limited_scale))),
                 max(1, int(round(height * limited_scale))),
             )
-            if use_local_ai:
+            if use_local_ai and width * height > AI_SR_MAX_INPUT_PIXELS:
+                if report is not None:
+                    report["ai_sr_skipped"] = (
+                        f"图片像素较多（超过 {AI_SR_MAX_INPUT_PIXELS // 10000} 万像素），"
+                        "为控制本地推理耗时已跳过 AI 超分"
+                    )
+            elif use_local_ai:
                 cleaned = io.BytesIO()
                 source.save(cleaned, format="PNG")
                 sr_result = super_resolve_local(
@@ -427,8 +444,14 @@ def enhance_image(
                     sr_bytes, sr_width, sr_height = sr_result
                     if sr_width >= width * 2 and sr_height >= height * 2:
                         first_status = last_super_resolution_status()
-                        # 3x/4x 链式再超分一次到 4x，再缩至目标倍率，避免 2x 硬拉发虚
-                        if limited_scale >= 2.9 and sr_width * sr_height * 4 <= MAX_IMAGE_PIXELS:
+                        # 3x/4x 时若模型只给到 2x 结果则链式再超分一次到 4x，再缩至目标倍率；
+                        # 4x 模型单次已达标时不再重复链式放大
+                        if (
+                            limited_scale >= 2.9
+                            and sr_width < width * 3.5
+                            and sr_height < height * 3.5
+                            and sr_width * sr_height * 4 <= MAX_IMAGE_PIXELS
+                        ):
                             chained = super_resolve_local(
                                 sr_bytes, model_path=sr_model_path, model_url=sr_model_url
                             )

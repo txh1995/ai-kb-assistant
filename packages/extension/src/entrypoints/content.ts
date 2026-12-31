@@ -977,13 +977,52 @@ function cssBackgroundImageUrl(el: Element): string {
   return match ? match[2].trim() : '';
 }
 
+/** 优先选择响应式图片/懒加载里的最大原图地址，避免只拿到缩略图。 */
+function pickBestImageUrl(image: HTMLImageElement): string {
+  const toAbsolute = (raw: string): string => {
+    const value = raw.trim();
+    if (!value) return '';
+    try {
+      return new URL(value, document.baseURI).href;
+    } catch {
+      return value;
+    }
+  };
+  const parseSrcset = (srcset: string): { url: string; weight: number }[] => {
+    const entries: { url: string; weight: number }[] = [];
+    const pattern = /(?:^|,)\s*(\S+?)(?:\s+(\d+(?:\.\d+)?)([wx]))?(?=\s*,|\s*$)/gi;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(srcset)) !== null) {
+      const url = match[1];
+      if (!url) continue;
+      const value = match[2] ? Number(match[2]) : 0;
+      const unit = (match[3] || 'w').toLowerCase();
+      entries.push({ url, weight: unit === 'x' ? value * 10000 : value || 1000 });
+    }
+    return entries;
+  };
+  const bestSrcset = parseSrcset(image.srcset || '').sort((a, b) => b.weight - a.weight)[0];
+  if (bestSrcset?.url) return toAbsolute(bestSrcset.url);
+  const lazy = [
+    image.getAttribute('data-original'),
+    image.getAttribute('data-src'),
+    image.getAttribute('data-lazy-src'),
+    image.getAttribute('data-actualsrc'),
+  ]
+    .map((value) => (value || '').trim())
+    .find((value) => Boolean(value) && !/^data:image\/gif/i.test(value));
+  const current = (image.currentSrc || image.src || '').trim();
+  if ((!current || /^data:/i.test(current)) && lazy) return toAbsolute(lazy);
+  return current ? toAbsolute(current) : lazy ? toAbsolute(lazy) : '';
+}
+
 function getPickTarget(target: EventTarget | null): ImagePickTarget | null {
   if (!(target instanceof Element)) return null;
   const image = target.closest('img');
   if (image instanceof HTMLImageElement) {
     const rect = image.getBoundingClientRect();
     if (rect.width < 8 || rect.height < 8) return null;
-    return { element: image, imageUrl: image.currentSrc || image.src, kind: 'img' };
+    return { element: image, imageUrl: pickBestImageUrl(image), kind: 'img' };
   }
   const canvas = target.closest('canvas');
   if (canvas instanceof HTMLCanvasElement) {

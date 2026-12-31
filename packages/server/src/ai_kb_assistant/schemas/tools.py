@@ -61,6 +61,10 @@ class ImageEnhanceRequest(BaseModel):
         default=None, description="图片所在页面地址，后端抓取防盗链图片时作为 Referer"
     )
     includeImage: bool = Field(default=True, description="响应是否内联 base64 图片")
+    aiRedraw: bool = Field(
+        default=False,
+        description="是否显式启用云端 AI 重绘；默认走本地去水印 + 超分管线，仅在本地 AI 超分不可用时才兜底重绘",
+    )
 
 
 class ImageEnhanceResponse(BaseModel):

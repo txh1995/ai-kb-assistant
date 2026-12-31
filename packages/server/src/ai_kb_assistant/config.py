@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     official_image_model: str | None = Field(
         default=None,
         validation_alias=AliasChoices("OFFICIAL_IMAGE_MODEL", "official_image_model"),
-        description="图像重绘模型名（支持 /images/edits 的 OpenAI 兼容模型），未配置时走本地工具链",
+        description="图像重绘模型名（支持 /images/edits 的 OpenAI 兼容模型），仅在本地 AI 超分不可用时兜底重绘",
     )
     official_image_base_url: str | None = Field(
         default=None,
@@ -77,7 +77,7 @@ class Settings(BaseSettings):
     local_sr_model_path: str | None = Field(
         default=None,
         validation_alias=AliasChoices("LOCAL_SR_MODEL_PATH", "local_sr_model_path"),
-        description="本地 AI 超分 ONNX 模型路径；未配置时使用 data/models/espcn_x2_T9.onnx",
+        description="本地 AI 超分 ONNX 模型路径；未配置时使用 data/models/realesr-general-x4v3.onnx",
     )
     local_sr_model_url: str | None = Field(
         default=None,

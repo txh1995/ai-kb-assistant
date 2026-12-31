@@ -2241,7 +2241,44 @@ class ImageEnhanceTestCase(unittest.TestCase):
             )
         self.assertEqual((result.width, result.height, result.scale), (20, 16, 2))
 
-    def test_image_enhance_prefers_regenerated_high_res_png(self) -> None:
+    def test_image_enhance_prefers_local_pipeline_over_ai_redraw(self) -> None:
+        import io
+
+        from PIL import Image
+
+        from ai_kb_assistant.core import image_tools
+
+        sr = io.BytesIO()
+        Image.new("RGB", (20, 16), (100, 140, 180)).save(sr, format="PNG")
+        with (
+            patch.object(tools_router, "_load_image_bytes", return_value=(self._sample_png(), "image/png")),
+            patch.object(tools_router, "_detect_watermark_by_ocr", return_value=[]),
+            patch.object(
+                tools_router,
+                "_plan_enhancement",
+                return_value={"scale": 2, "sharpen": True, "watermark": (0.0, 0.0, 0.2, 0.2)},
+            ),
+            patch.object(
+                image_tools, "super_resolve_local", return_value=(sr.getvalue(), 20, 16)
+            ) as sr_mock,
+            patch.object(
+                tools_router,
+                "last_super_resolution_status",
+                return_value={"used": "true", "reason": "", "model": "mock-sr"},
+            ),
+            patch.object(tools_router, "_regenerate_with_model", return_value=None) as regenerate,
+        ):
+            result = tools_router.image_enhance(
+                ImageEnhanceRequest(image="https://example.com/a.png"),
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        sr_mock.assert_called_once()
+        regenerate.assert_not_called()
+        self.assertEqual(result.method, "local-ai-sr")
+        self.assertEqual((result.width, result.height), (20, 16))
+
+    def test_image_enhance_explicit_ai_redraw_uses_generated_image(self) -> None:
         import io
 
         from PIL import Image
@@ -2260,13 +2297,72 @@ class ImageEnhanceTestCase(unittest.TestCase):
             ) as regenerate,
         ):
             result = tools_router.image_enhance(
-                ImageEnhanceRequest(image="https://example.com/a.png"),
+                ImageEnhanceRequest(image="https://example.com/a.png", aiRedraw=True),
                 db=self.session,
                 config=ServerSettings(api_token=PASSPHRASE),
             )
         regenerate.assert_called_once()
         self.assertTrue(result.image.startswith("data:image/png;base64,"))
         self.assertEqual((result.width, result.height, result.scale), (64, 48, 3))
+        self.assertEqual(result.method, "ai-redraw")
+
+    def test_image_enhance_falls_back_to_ai_redraw_when_local_sr_unavailable(self) -> None:
+        import io
+
+        from PIL import Image
+
+        generated = io.BytesIO()
+        Image.new("RGB", (30, 24), (30, 60, 90)).save(generated, format="PNG")
+        with (
+            patch.object(tools_router, "_load_image_bytes", return_value=(self._sample_png(), "image/png")),
+            patch.object(tools_router, "_detect_watermark_by_ocr", return_value=[]),
+            patch.object(
+                tools_router,
+                "_plan_enhancement",
+                return_value={"scale": 3, "sharpen": True, "description": "蓝色背景"},
+            ),
+            patch.object(
+                tools_router, "_regenerate_with_model", return_value=generated.getvalue()
+            ) as regenerate,
+        ):
+            result = tools_router.image_enhance(
+                ImageEnhanceRequest(image="https://example.com/a.png"),
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        regenerate.assert_called_once()
+        self.assertEqual(result.method, "ai-redraw")
+        self.assertIn("图片重绘兜底", result.warning or "")
+
+    def test_image_enhance_skips_ai_redraw_when_large_image_sr_skipped(self) -> None:
+        import io
+
+        from PIL import Image
+
+        from ai_kb_assistant.core import image_tools
+
+        source = io.BytesIO()
+        Image.new("RGB", (160, 160), (120, 140, 160)).save(source, format="PNG")
+        with (
+            patch.object(tools_router, "_load_image_bytes", return_value=(source.getvalue(), "image/png")),
+            patch.object(tools_router, "_detect_watermark_by_ocr", return_value=[]),
+            patch.object(
+                tools_router,
+                "_plan_enhancement",
+                return_value={"scale": 2, "sharpen": False},
+            ),
+            patch.object(image_tools, "AI_SR_MAX_INPUT_PIXELS", 10_000),
+            patch.object(tools_router, "_regenerate_with_model", return_value=None) as regenerate,
+        ):
+            result = tools_router.image_enhance(
+                ImageEnhanceRequest(image="https://example.com/a.png"),
+                db=self.session,
+                config=ServerSettings(api_token=PASSPHRASE),
+            )
+        regenerate.assert_not_called()
+        self.assertEqual(result.method, "local-lanczos")
+        self.assertIn("跳过 AI 超分", result.warning or "")
+        self.assertEqual((result.width, result.height), (320, 320))
 
     def test_chat_attachment_text_is_appended_to_user_content(self) -> None:
         payload = ChatRequest(
@@ -2852,6 +2948,30 @@ class ImageEnhanceTestCase(unittest.TestCase):
             _, width, height = image_tools.enhance_image(source.getvalue(), scale=4, use_local_ai=True)
         self.assertEqual((width, height), (256, 192))
 
+    def test_enhance_image_does_not_chain_four_x_model_twice(self) -> None:
+        import io
+
+        from PIL import Image
+
+        from ai_kb_assistant.core import image_tools
+
+        source = io.BytesIO()
+        Image.new("RGB", (64, 48), (80, 120, 160)).save(source, format="PNG")
+        sr4 = io.BytesIO()
+        Image.new("RGB", (256, 192), (100, 140, 180)).save(sr4, format="PNG")
+        with patch.object(
+            image_tools,
+            "super_resolve_local",
+            return_value=(sr4.getvalue(), 256, 192),
+        ) as sr:
+            _, width, height = image_tools.enhance_image(source.getvalue(), scale=4, use_local_ai=True)
+        sr.assert_called_once()
+        self.assertEqual((width, height), (256, 192))
+
+    def test_vision_model_keywords_include_deepseek_flash(self) -> None:
+        self.assertTrue(tools_router._is_vision_model("deepseek-flash"))
+        self.assertFalse(tools_router._is_vision_model("deepseek-chat"))
+
     def test_ocr_line_coordinates_are_scaled_back_to_original(self) -> None:
         import base64
         import io
@@ -2974,7 +3094,7 @@ class PromptVisionTestCase(unittest.TestCase):
                 type="official",
                 name="DeepSeek",
                 baseUrl="https://api.deepseek.com",
-                model="deepseek-flash",
+                model="deepseek-chat",
                 apiKey="sk-ds",
             ),
             ProviderRead(
@@ -3103,7 +3223,7 @@ class PromptVisionTestCase(unittest.TestCase):
                 type="official",
                 name="DeepSeek",
                 baseUrl="https://api.deepseek.com",
-                model="deepseek-flash",
+                model="deepseek-chat",
                 apiKey="sk-ds",
             ),
             ProviderRead(
@@ -3116,10 +3236,10 @@ class PromptVisionTestCase(unittest.TestCase):
             ),
         ]
         text_selected = tools_router._vision_candidates(
-            providers, ServerSettings(api_token=PASSPHRASE), prefer_model="deepseek-flash"
+            providers, ServerSettings(api_token=PASSPHRASE), prefer_model="deepseek-chat"
         )
         # 用户显式选中的模型即使不在视觉白名单里也先尝试，随后仍回退到已知视觉模型
-        self.assertEqual([item[2] for item in text_selected], ["deepseek-flash", "gpt-4o-mini"])
+        self.assertEqual([item[2] for item in text_selected], ["deepseek-chat", "gpt-4o-mini"])
         vision_selected = tools_router._vision_candidates(
             providers, ServerSettings(api_token=PASSPHRASE), prefer_model="gpt-4o-mini"
         )
@@ -3230,7 +3350,8 @@ class PromptVisionTestCase(unittest.TestCase):
         self.assertTrue(tools_router._is_vision_model("gpt-4.5"))
         self.assertTrue(tools_router._is_vision_model("qwen3-vl:8b"))
         self.assertFalse(tools_router._is_vision_model("deepseek-v3"))
-        self.assertFalse(tools_router._is_vision_model("deepseek-flash"))
+        self.assertTrue(tools_router._is_vision_model("deepseek-flash"))
+        self.assertFalse(tools_router._is_vision_model("deepseek-chat"))
         self.assertFalse(tools_router._is_vision_model("qwen3:8b"))
 
     def test_vision_once_local_sends_system_prompt_and_custom_endpoint(self) -> None:
@@ -3447,7 +3568,7 @@ class PromptVisionTestCase(unittest.TestCase):
             ),
             ProviderRead(
                 id="p-ds", type="official", name="DeepSeek",
-                baseUrl="https://api.deepseek.com", model="deepseek-flash", apiKey="sk-ds",
+                baseUrl="https://api.deepseek.com", model="deepseek-chat", apiKey="sk-ds",
             ),
         ]
         candidates = tools_router._vision_candidates(

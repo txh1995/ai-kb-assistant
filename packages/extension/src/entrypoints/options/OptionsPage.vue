@@ -1081,7 +1081,7 @@ const shortcutLabels: Record<string, string> = {
                     <strong>图片重绘模型</strong>
                     <span
                       class="feature-tip"
-                      v-tooltip="'高清修复时用于 AI 重绘的模型，支持 /images/edits 的 OpenAI 兼容模型（如 gpt-image-1）；留空则只使用本地修复。输出上限约 2400 万像素，本地 AI 超分支持约 850 万像素以内图片，可通过环境变量调整'"
+                      v-tooltip="'本地 AI 超分不可用时用于云端兜底重绘的模型，支持 /images/edits 的 OpenAI 兼容模型（如 gpt-image-1）；留空则只使用本地修复。默认优先本地去水印与超分，输出上限约 2400 万像素，本地 AI 超分支持约 850 万像素以内图片，可通过环境变量调整'"
                       tabindex="0"
                       aria-label="图片重绘模型说明"
                     >
